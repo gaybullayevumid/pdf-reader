@@ -261,6 +261,7 @@
                     </Grid.RowDefinitions>
 
                     <StackPanel
+                        x:Name="NoticeBars"
                         Margin="16,8,16,0"
                         Spacing="8">
                         <InfoBar

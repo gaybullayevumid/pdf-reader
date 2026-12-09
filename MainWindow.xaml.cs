@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
 
         _windowState.Attach(this);
         _windowState.RestoreBounds();
+        _windowState.FullScreenChanged += (_, _) => OnFullScreenChanged();
 
         App.Services.GetRequiredService<INavigationService>().Attach(ContentFrame);
         ContentFrame.Navigated += OnFrameNavigated;
@@ -157,6 +158,41 @@ public sealed partial class MainWindow : Window
 
         SyncTabSelection();
         SyncSidebarSelection();
+        ApplyImmersive();
+    }
+
+    private void OnFullScreenChanged()
+    {
+        ApplyImmersive();
+        if (_windowState.IsFullScreen) return;
+
+        // Back from full screen Windows draws its own caption frame again, seen as a light strip across the top.
+        // Extending the content into the title bar once more puts the app's title bar back in its place.
+        ExtendsContentIntoTitleBar = false;
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+    }
+
+    private Views.ViewerPage? _immersiveViewer;
+
+    /// <summary>
+    /// In full screen with a document in front, only the document's pages are shown: the title bar, navigation
+    /// bar, tabs and the viewer's own toolbar are hidden. F11 or Esc brings them back.
+    /// </summary>
+    private void ApplyImmersive()
+    {
+        var viewer = TabService.ActiveViewer;
+        var immersive = _windowState.IsFullScreen && viewer is not null;
+
+        var chrome = immersive ? Visibility.Collapsed : Visibility.Visible;
+        AppTitleBar.Visibility = chrome;
+        TabBar.Visibility = chrome;
+        NoticeBars.Visibility = chrome;
+        NavView.IsPaneVisible = !immersive;
+
+        if (_immersiveViewer is not null && _immersiveViewer != viewer) _immersiveViewer.SetImmersive(false);
+        viewer?.SetImmersive(immersive);
+        _immersiveViewer = immersive ? viewer : null;
     }
 
     private void SyncTabSelection()

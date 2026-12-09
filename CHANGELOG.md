@@ -3,6 +3,15 @@
 All notable changes to PDF Reader are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.9.0] - 2026-12-09
+
+### Changed
+- **Distraction-free full screen.** With a document open, full screen (F11) now shows only the pages: the title bar,
+  navigation bar, tabs, viewer toolbar and page list are hidden. Press F11 or Esc to bring them back.
+
+### Fixed
+- **Light strip after full screen.** Leaving full screen no longer leaves a white strip across the top of the window.
+
 ## [1.8.1] - 2026-11-27
 
 ### Changed

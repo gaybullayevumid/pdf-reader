@@ -42,6 +42,7 @@ public sealed class WindowStateService : IWindowStateService
 
     private Window? _window;
     private AppWindow? _appWindow;
+    private OverlappedPresenter? _overlapped; // reused on leaving full screen, so its minimum size and frame stay
     private DispatcherQueueTimer? _saveTimer;
 
     private RectI _normal = new(0, 0, WindowPlacement.DefaultWidth, WindowPlacement.DefaultHeight);
@@ -72,6 +73,7 @@ public sealed class WindowStateService : IWindowStateService
 
         if (_appWindow.Presenter is OverlappedPresenter overlapped)
         {
+            _overlapped = overlapped;
             // Below this the sidebar and toolbars no longer fit; keeps the layout usable.
             overlapped.PreferredMinimumWidth = WindowPlacement.MinWidth;
             overlapped.PreferredMinimumHeight = WindowPlacement.MinHeight;
@@ -141,7 +143,7 @@ public sealed class WindowStateService : IWindowStateService
             }
             else
             {
-                _appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+                SetOverlapped();
                 if (_hasNormal) ApplyBounds(_normal, hasPosition: true);
                 if (_wasMaximized) (_appWindow.Presenter as OverlappedPresenter)?.Maximize();
             }
@@ -166,7 +168,7 @@ public sealed class WindowStateService : IWindowStateService
         _applying = true;
         try
         {
-            _appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+            SetOverlapped();
             (_appWindow.Presenter as OverlappedPresenter)?.Restore();
             _wasMaximized = false;
 
@@ -239,6 +241,12 @@ public sealed class WindowStateService : IWindowStateService
         }
 
         if (args.DidPresenterChange) NotifyFullScreen();
+    }
+
+    private void SetOverlapped()
+    {
+        if (_overlapped is not null) _appWindow!.SetPresenter(_overlapped);
+        else _appWindow!.SetPresenter(AppWindowPresenterKind.Overlapped);
     }
 
     private void TrackNormalBounds()

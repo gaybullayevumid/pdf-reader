@@ -15,7 +15,10 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid Padding="8,4" ColumnSpacing="6">
+        <Grid
+            x:Name="ToolbarRow"
+            Padding="8,4"
+            ColumnSpacing="6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />

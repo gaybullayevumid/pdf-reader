@@ -47,7 +47,22 @@ public sealed partial class ViewerPage
     {
         var show = _settings.ShowPageList;
         PageListToggle.IsChecked = show;
-        PageListPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        PageListPane.Visibility = show && !_immersive ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private bool _immersive;
+
+    /// <summary>
+    /// Full-screen reading: only the pages are shown. The toolbar and page list come back when it ends;
+    /// the page list keeps its saved setting meanwhile.
+    /// </summary>
+    public void SetImmersive(bool immersive)
+    {
+        if (_immersive == immersive) return;
+        _immersive = immersive;
+        ToolbarRow.Visibility = immersive ? Visibility.Collapsed : Visibility.Visible;
+        ApplyPageListSetting();
+        if (IsPageListShown) SyncPageList();
     }
 
     private void FillPageList()
