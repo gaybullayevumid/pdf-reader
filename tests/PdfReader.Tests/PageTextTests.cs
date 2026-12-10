@@ -127,4 +127,25 @@ public class PageTextTests
         Assert.True(new TextPosition(1, 0) > new TextPosition(0, 99));
         Assert.True(new TextPosition(2, 3) < new TextPosition(2, 4));
     }
+    [Fact]
+    public void Find_returns_glyph_ranges_ignoring_case()
+    {
+        var matches = TwoLines().FindAll("WORLD");
+        Assert.Equal([(5, 10)], matches);
+    }
+
+    [Fact]
+    public void Find_matches_a_phrase_across_a_line_break()
+    {
+        var text = TwoLines();
+        var match = Assert.Single(text.FindAll("world second"));
+        Assert.Equal("world\nsecond", text.GetText(match.Start, match.End));
+    }
+
+    [Fact]
+    public void Find_returns_every_occurrence() =>
+        Assert.Equal(2, PageText.Build(Line(0.1, 0.1, "ab", "ab", "c")).FindAll("ab").Count);
+
+    [Fact]
+    public void Find_with_blank_query_returns_nothing() => Assert.Empty(TwoLines().FindAll("  "));
 }

@@ -13,12 +13,12 @@ public sealed class RecentFilesService(AppDatabase database) : IRecentFilesServi
             var where = filter switch
             {
                 LibraryFilter.Favorites => "WHERE is_favorite = 1",
-                LibraryFilter.Bookmarks => "WHERE path IN (SELECT document_path FROM bookmarks)",
+                LibraryFilter.Bookmarks => "WHERE path IN (SELECT document_path FROM bookmarks UNION SELECT document_path FROM highlights)",
                 _ => string.Empty,
             };
             var order = filter == LibraryFilter.All ? "name COLLATE NOCASE ASC" : "last_opened DESC";
             command.CommandText =
-                $"SELECT path, name, size_bytes, last_opened, last_page, page_count, is_favorite FROM documents {where} ORDER BY {order} LIMIT $limit";
+                $"SELECT path, name, size_bytes, last_opened, last_page, page_count, is_favorite, zoom, fit_mode, view_mode, rotation FROM documents {where} ORDER BY {order} LIMIT $limit";
             command.Parameters.AddWithValue("$limit", limit);
 
             var result = new List<PdfDocumentInfo>();
@@ -37,7 +37,7 @@ public sealed class RecentFilesService(AppDatabase database) : IRecentFilesServi
             using var connection = database.Open();
             using var command = connection.CreateCommand();
             command.CommandText =
-                "SELECT path, name, size_bytes, last_opened, last_page, page_count, is_favorite FROM documents WHERE path = $path";
+                "SELECT path, name, size_bytes, last_opened, last_page, page_count, is_favorite, zoom, fit_mode, view_mode, rotation FROM documents WHERE path = $path";
             command.Parameters.AddWithValue("$path", path);
             using var reader = command.ExecuteReader();
             return reader.Read() ? ReadDocument(reader) : null;
@@ -64,7 +64,31 @@ public sealed class RecentFilesService(AppDatabase database) : IRecentFilesServi
         LastPage = reader.GetInt32(4),
         PageCount = reader.GetInt32(5),
         IsFavorite = reader.GetInt32(6) != 0,
+        Zoom = reader.GetDouble(7),
+        FitMode = reader.GetInt32(8),
+        ViewMode = (Core.ViewMode)reader.GetInt32(9),
+        Rotation = reader.GetInt32(10),
     };
+
+    public Task SaveViewAsync(string path, Core.ViewState view, int pageCount, CancellationToken ct = default) =>
+        Task.Run(() =>
+        {
+            using var connection = database.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE documents SET last_page = $page, page_count = $count, zoom = $zoom, fit_mode = $fit,
+                    view_mode = $mode, rotation = $rotation
+                WHERE path = $path
+                """;
+            command.Parameters.AddWithValue("$page", view.Page);
+            command.Parameters.AddWithValue("$count", pageCount);
+            command.Parameters.AddWithValue("$zoom", view.Zoom);
+            command.Parameters.AddWithValue("$fit", view.FitPage ? 2 : view.FitWidth ? 1 : 0);
+            command.Parameters.AddWithValue("$mode", (int)view.Mode);
+            command.Parameters.AddWithValue("$rotation", view.Rotation);
+            command.Parameters.AddWithValue("$path", path);
+            command.ExecuteNonQuery();
+        }, ct);
 
     public Task RegisterOpenedAsync(string path, CancellationToken ct = default) =>
         Task.Run(() =>

@@ -147,6 +147,7 @@ public class KeyUsageTests
         new(@"\b(?:TitleKey|DescriptionKey)=""([\w.]+)"""),
         new(@"\b(?:Loc|loc|_loc|Service)\.(?:Get|Format)\(\s*""([\w.]+)"""),
         new(@"Loc\.Set\w+\([^,]+,\s*""([\w.]+)"""),
+        new(@"\bShowHint\(\s*""([\w.]+)"""), // the reader's transient messages
         new(@"Loc\.Get\(\s*\w+\s*\?\s*""([\w.]+)""\s*:\s*""([\w.]+)"""),
         new(@"\?\s*""([\w.]+)""\s*:\s*""([\w.]+)"""),
     ];
@@ -187,7 +188,7 @@ public class KeyUsageTests
         foreach (var file in SourceFiles())
         {
             var text = File.ReadAllText(file);
-            foreach (var pattern in KeyPatterns.Take(4))
+            foreach (var pattern in KeyPatterns.Take(5))
                 foreach (Match match in pattern.Matches(text))
                     foreach (var group in match.Groups.Cast<Group>().Skip(1))
                         if (group.Success) keys.Add(group.Value);

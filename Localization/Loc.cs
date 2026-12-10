@@ -37,12 +37,17 @@ public static class Loc
     public static readonly DependencyProperty TextProperty = Register("Text", d => d switch
     {
         MenuFlyoutItem => MenuFlyoutItem.TextProperty,
+        SelectorBarItem => SelectorBarItem.TextProperty,
         _ => TextBlock.TextProperty,
     });
 
     public static readonly DependencyProperty ContentProperty = Register("Content", _ => ContentControl.ContentProperty);
 
-    public static readonly DependencyProperty LabelProperty = Register("Label", _ => AppBarButton.LabelProperty);
+    public static readonly DependencyProperty LabelProperty = Register("Label", d => d switch
+    {
+        AppBarToggleButton => AppBarToggleButton.LabelProperty,
+        _ => AppBarButton.LabelProperty,
+    });
 
     public static readonly DependencyProperty HeaderProperty = Register("Header", d => d switch
     {
@@ -66,6 +71,7 @@ public static class Loc
         AutoSuggestBox => AutoSuggestBox.PlaceholderTextProperty,
         TextBox => TextBox.PlaceholderTextProperty,
         ComboBox => ComboBox.PlaceholderTextProperty,
+        NumberBox => NumberBox.PlaceholderTextProperty,
         _ => null,
     });
 

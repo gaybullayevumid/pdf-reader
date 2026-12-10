@@ -68,6 +68,8 @@ public partial class App : Application
         services.AddSingleton<IWindowProvider, WindowProvider>();
         services.AddSingleton<IFileService, FileService>();
         services.AddSingleton<IRecentFilesService, RecentFilesService>();
+        services.AddSingleton<IAnnotationService, AnnotationService>();
+        services.AddSingleton<IPdfRenderService, PdfRenderService>();
         services.AddSingleton<IDocumentOpener, DocumentOpener>();
         services.AddSingleton<IUpdateService, UpdateService>();
 

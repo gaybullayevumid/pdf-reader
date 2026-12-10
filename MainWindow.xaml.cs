@@ -27,8 +27,10 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
 
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
+        SetTitleBar(DragRegion);
         AppWindow.SetIcon("Assets/AppIcon.ico");
+        AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
+        Activated += (_, _) => UpdateCaptionInsets();
 
         // The NavigationView's built-in Settings entry only exists once its template is applied.
         NavView.Loaded += (_, _) => LocalizeSettingsItem();
@@ -45,11 +47,14 @@ public sealed partial class MainWindow : Window
         TabService.Tabs.CollectionChanged += OnTabsChanged;
         Closed += (_, _) => TabService.SaveSession();
         TabService.RestoreSession(); // shows the tab that was in front last time, if any
+        ShowActiveDocument();
+        Loc.Service.LanguageChanged += (_, _) => UpdateHeaderTitle();
     }
 
     /// <summary>The built-in Settings entry has its own OS-language caption and accessible name; use ours.</summary>
     private void LocalizeSettingsItem()
     {
+        UpdateHeaderTitle();
         if (NavView.SettingsItem is not NavigationViewItem item) return;
         Loc.SetContent(item, "nav.settings");
         Loc.SetAutomationName(item, "nav.settings");
@@ -57,21 +62,81 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- layout
 
-    /// <summary>Below this width the Open button drops its label; the navigation bar overflows on its own.</summary>
-    private const double CompactWidth = 860;
+    /// <summary>Below this width the Open button drops its label and the search box narrows.</summary>
+    private const double CompactWidth = 900;
 
-    private void OnRootSizeChanged(object sender, SizeChangedEventArgs e) =>
-        OpenLabel.Visibility = e.NewSize.Width < CompactWidth ? Visibility.Collapsed : Visibility.Visible;
+    private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var compact = e.NewSize.Width < CompactWidth;
+        OpenLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        SearchBox.Width = compact ? Math.Clamp(e.NewSize.Width - 360, 160, 380) : 380;
+        UpdateCaptionInsets();
+    }
+
+    /// <summary>Keeps the tabs clear of the system caption buttons (minimize, maximize, close).</summary>
+    private void UpdateCaptionInsets()
+    {
+        var scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        var bar = AppWindow.TitleBar;
+        TitleBarRow.Padding = new Thickness(bar.LeftInset / scale, 0, bar.RightInset / scale, 0);
+    }
+
+    /// <summary>Caption button glyphs follow the app theme, which may differ from the Windows one.</summary>
+    private void OnThemeChanged(FrameworkElement sender, object args)
+    {
+        var dark = Root.ActualTheme == ElementTheme.Dark;
+        var bar = AppWindow.TitleBar;
+        var transparent = Microsoft.UI.Colors.Transparent;
+        bar.ButtonBackgroundColor = transparent;
+        bar.ButtonInactiveBackgroundColor = transparent;
+        bar.ButtonForegroundColor = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        bar.ButtonInactiveForegroundColor = dark
+            ? Windows.UI.Color.FromArgb(255, 150, 150, 150)
+            : Windows.UI.Color.FromArgb(255, 110, 110, 110);
+        bar.ButtonHoverBackgroundColor = dark
+            ? Windows.UI.Color.FromArgb(24, 255, 255, 255)
+            : Windows.UI.Color.FromArgb(24, 0, 0, 0);
+        bar.ButtonHoverForegroundColor = bar.ButtonForegroundColor;
+        bar.ButtonPressedBackgroundColor = dark
+            ? Windows.UI.Color.FromArgb(40, 255, 255, 255)
+            : Windows.UI.Color.FromArgb(40, 0, 0, 0);
+        bar.ButtonPressedForegroundColor = bar.ButtonForegroundColor;
+    }
+
+    /// <summary>TabView's "+" button has a generic tooltip; ours names the action and its shortcut.</summary>
+    private void OnTabBarLoaded(object sender, RoutedEventArgs e)
+    {
+        if (FindChild<Button>(TabBar, "AddButton") is not { } add) return;
+        Loc.SetToolTip(add, "toolbar.open.tip");
+        Loc.SetAutomationName(add, "toolbar.open");
+    }
+
+    private static T? FindChild<T>(DependencyObject parent, string name) where T : FrameworkElement
+    {
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(parent, i);
+            if (child is T match && match.Name == name) return match;
+            if (FindChild<T>(child, name) is { } found) return found;
+        }
+        return null;
+    }
 
     // ---------------------------------------------------------------- search
 
     private CancellationTokenSource? _searchCts;
 
+    /// <summary>Ctrl+K: shows the library (leaving the document open in its tab) and puts the cursor in its search box.</summary>
     private void OnSearchShortcut(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        SearchBox.Focus(FocusState.Keyboard);
+        if (_windowState.IsFullScreen) _windowState.SetFullScreen(false);
+        TabService.Deactivate();
+        if (ContentFrame.SourcePageType == typeof(Views.SettingsPage)) ViewModel.Navigate("home");
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => SearchBox.Focus(FocusState.Keyboard));
         args.Handled = true;
     }
+
+    private void OnHomeTab(object sender, RoutedEventArgs e) => TabService.Deactivate();
 
     /// <summary>Suggests library documents as the user types; a newer query cancels the one still running.</summary>
     private async void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
@@ -123,24 +188,36 @@ public sealed partial class MainWindow : Window
     private bool _syncingSelection;
     private object? _pageMenuItem; // the navigation bar entry of the page in the Frame
 
-    /// <summary>Remembers which navigation bar entry belongs to the page shown in the Frame.</summary>
+    /// <summary>Selects the navigation entry of the page shown in the Frame and titles the header after it.</summary>
     private void OnFrameNavigated(object sender, Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
-        _pageMenuItem = e.SourcePageType.Name switch
+        var tag = e.SourcePageType.Name switch
         {
-            nameof(Views.SettingsPage) => NavView.SettingsItem,
-            nameof(Views.LibraryPage) => FindMenuItem(e.Parameter?.ToString()?.ToLowerInvariant()),
-            nameof(Views.HomePage) => FindMenuItem("home"),
-            _ => null,
+            nameof(Views.SettingsPage) => "settings",
+            nameof(Views.LibraryPage) => (e.Parameter as LibraryFilter?) switch
+            {
+                LibraryFilter.All => "all",
+                LibraryFilter.Favorites => "favorites",
+                LibraryFilter.Bookmarks => "bookmarks",
+                _ => "recent",
+            },
+            _ => "home",
         };
+        _pageTag = tag;
+        _pageMenuItem = tag == "settings" ? NavView.SettingsItem : FindMenuItem(tag);
+        LibraryHeader.Visibility = tag == "settings" ? Visibility.Collapsed : Visibility.Visible;
+        UpdateHeaderTitle();
         SyncSidebarSelection();
     }
 
-    /// <summary>The navigation bar highlights the page's entry, or nothing while a document is in front.</summary>
+    private string _pageTag = "home";
+
+    private void UpdateHeaderTitle() => HeaderTitle.Text = Loc.Get($"nav.{_pageTag}");
+
     private void SyncSidebarSelection()
     {
         _syncingSelection = true;
-        try { NavView.SelectedItem = TabService.ActiveTab is null ? _pageMenuItem : null; }
+        try { NavView.SelectedItem = _pageMenuItem; }
         finally { _syncingSelection = false; }
     }
 
@@ -154,10 +231,15 @@ public sealed partial class MainWindow : Window
         var viewer = TabService.ActiveViewer;
         DocumentHost.Child = viewer; // a hidden tab's viewer leaves the tree, so it stops reacting to input
         DocumentHost.Visibility = viewer is null ? Visibility.Collapsed : Visibility.Visible;
-        ContentFrame.Visibility = viewer is null ? Visibility.Visible : Visibility.Collapsed;
+        NavView.Visibility = viewer is null ? Visibility.Visible : Visibility.Collapsed;
+
+        // The Home tab looks selected while the library is in front.
+        var home = viewer is null;
+        HomeIndicator.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+        HomeTab.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
+            home ? "SubtleFillColorSecondaryBrush" : "SubtleFillColorTransparentBrush"];
 
         SyncTabSelection();
-        SyncSidebarSelection();
         ApplyImmersive();
     }
 
@@ -178,7 +260,7 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = false;
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
+        SetTitleBar(DragRegion);
 
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
@@ -204,10 +286,8 @@ public sealed partial class MainWindow : Window
         var immersive = _windowState.IsFullScreen && viewer is not null;
 
         var chrome = immersive ? Visibility.Collapsed : Visibility.Visible;
-        AppTitleBar.Visibility = chrome;
-        TabBar.Visibility = chrome;
+        TitleBarRow.Visibility = chrome;
         NoticeBars.Visibility = chrome;
-        NavView.IsPaneVisible = !immersive;
 
         if (_immersiveViewer is not null && _immersiveViewer != viewer) _immersiveViewer.SetImmersive(false);
         viewer?.SetImmersive(immersive);

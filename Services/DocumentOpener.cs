@@ -13,6 +13,9 @@ public interface IDocumentOpener
 
     Task OpenAsync(IEnumerable<string> paths);
     Task PickAndOpenAsync();
+
+    /// <summary>Something about the library changed elsewhere (a favorite, a bookmark), so its pages refresh.</summary>
+    void NotifyLibraryChanged();
 }
 
 public sealed class DocumentOpener(
@@ -25,6 +28,8 @@ public sealed class DocumentOpener(
 {
     public event EventHandler? LibraryChanged;
     public event EventHandler<string>? Notification;
+
+    public void NotifyLibraryChanged() => LibraryChanged?.Invoke(this, EventArgs.Empty);
 
     public async Task PickAndOpenAsync()
     {

@@ -5,13 +5,12 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:components="using:PdfReader.Views.Components">
 
-    <Grid MaxWidth="1400" Padding="28,12,28,0" RowSpacing="12" HorizontalAlignment="Stretch">
+    <!--  The title, search and Open PDF are in the library header above this page.  -->
+    <Grid MaxWidth="1400" Padding="28,8,28,0" HorizontalAlignment="Stretch">
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="0" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-
-        <TextBlock Style="{StaticResource TitleLargeTextBlockStyle}" Text="{x:Bind ViewModel.Title, Mode=OneWay}" />
 
         <components:DocumentList
             x:Name="Documents"

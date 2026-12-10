@@ -20,6 +20,12 @@ public interface ISettingsService
 
     /// <summary>Whether the viewer shows the page list on the left.</summary>
     bool ShowPageList { get; set; }
+
+    /// <summary>Pages are shown with inverted colors for reading in the dark.</summary>
+    bool NightMode { get; set; }
+
+    /// <summary>The side pane's section: 0 = pages, 1 = contents, 2 = notes.</summary>
+    int SidePaneTab { get; set; }
 }
 
 /// <summary>Settings persisted as JSON in %LocalAppData%\PdfReader (works packaged and unpackaged).</summary>
@@ -70,6 +76,18 @@ public sealed class SettingsService : ISettingsService
     {
         get => _data.ShowPageList;
         set => Update(d => d with { ShowPageList = value });
+    }
+
+    public bool NightMode
+    {
+        get => _data.NightMode;
+        set => Update(d => d with { NightMode = value });
+    }
+
+    public int SidePaneTab
+    {
+        get => _data.SidePaneTab;
+        set => Update(d => d with { SidePaneTab = value });
     }
 
     private void Update(Func<AppSettings, AppSettings> change)

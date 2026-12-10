@@ -6,12 +6,14 @@ namespace PdfReader.Core;
 
 /// <summary>Everything the user can configure, persisted as one JSON document.</summary>
 public sealed record AppSettings(
-    AppTheme Theme = AppTheme.System,
+    AppTheme Theme = AppTheme.Dark,
     bool AutoCheckUpdates = true,
     string? Language = null,
     bool RememberWindowState = true,
     WindowStateData? Window = null,
-    bool ShowPageList = true);
+    bool ShowPageList = true,
+    bool NightMode = false,
+    int SidePaneTab = 0);
 
 /// <summary>Reads and writes <see cref="AppSettings"/>; a missing or damaged file never throws.</summary>
 public static class SettingsStore

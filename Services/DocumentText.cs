@@ -173,6 +173,52 @@ public sealed class DocumentText : IDisposable
         System.Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri)
         && uri.Scheme is "http" or "https" or "mailto";
 
+    /// <summary>The document outline (table of contents); empty when there is none or it cannot be read.</summary>
+    public async Task<IReadOnlyList<Models.OutlineItem>> GetOutlineAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                if (_disposed || _failed) return (IReadOnlyList<Models.OutlineItem>)[];
+                try
+                {
+                    _doc ??= PdfDocument.Open(_path, new ParsingOptions { Password = _password ?? string.Empty });
+                    return _doc.TryGetBookmarks(out var bookmarks) ? Convert(bookmarks.Roots, 0) : [];
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to read the outline of {Path}", _path);
+                    return [];
+                }
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private static List<Models.OutlineItem> Convert(IReadOnlyList<UglyToad.PdfPig.Outline.BookmarkNode> nodes, int depth)
+    {
+        var items = new List<Models.OutlineItem>();
+        if (depth > 32) return items; // malformed, deeply nested outlines
+        foreach (var node in nodes)
+        {
+            int? page = null;
+            double? top = null;
+            if (node is UglyToad.PdfPig.Outline.DocumentBookmarkNode { PageNumber: > 0 } target)
+            {
+                page = target.PageNumber - 1;
+                top = target.Destination?.Coordinates?.Top;
+            }
+            var title = string.IsNullOrWhiteSpace(node.Title) ? "—" : node.Title.Trim();
+            items.Add(new Models.OutlineItem(title, page, top, Convert(node.Children, depth + 1)));
+        }
+        return items;
+    }
+
     public void Dispose()
     {
         _disposed = true;

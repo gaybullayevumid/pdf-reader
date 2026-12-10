@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using PdfReader.Core;
 using PdfReader.Localization;
 using PdfReader.Services;
@@ -17,9 +16,11 @@ using Windows.System;
 namespace PdfReader.Views;
 
 /// <summary>
-/// Continuous-scroll PDF viewer built on Windows.Data.Pdf. Every page has a correctly sized placeholder
-/// so scrolling and page jumps are exact; bitmaps are rendered only for pages near the viewport.
+/// The reading view, built on Windows.Data.Pdf. Every page has a correctly sized placeholder so scrolling and page
+/// jumps are exact; bitmaps are rendered only for pages near the viewport. Pages are laid out by
+/// <see cref="PageLayout"/> for the current view mode, and can be rotated and shown in night colors.
 /// One instance per open tab, hosted by MainWindow; <see cref="DocumentTabService"/> drives its lifecycle.
+/// The rest of the view lives in partial files: selection, side pane, find and the command bar's commands.
 /// </summary>
 public sealed partial class ViewerPage : Page
 {
@@ -32,6 +33,7 @@ public sealed partial class ViewerPage : Page
     private const double MaxBitmapHeight = 12_000;
     private const int KeepAround = 4;
     private const int PendingTimeoutMs = 250;
+    private const double WheelStep = 120;
 
     private const int WrongPasswordHResult = unchecked((int)0x8007052B);
 
@@ -42,7 +44,10 @@ public sealed partial class ViewerPage : Page
 
     private PdfDocument? _doc;
     private string _path = string.Empty;
-    private Size[] _sizes = [];
+    private Size[] _baseSizes = []; // page sizes as stored in the file, in DIPs at 100%
+    private Size[] _sizes = []; // page sizes as displayed, after rotation
+    private (double W, double H)[] _layoutSizes = [];
+    private PageLayout? _layout;
     private double[] _tops = [];
     private Border?[] _frames = [];
     private int[] _renderedWidth = [];
@@ -57,8 +62,11 @@ public sealed partial class ViewerPage : Page
     private long _pendingSince;
     private int _shownFrom;
     private int _shownTo = -1;
-    private double _maxPageWidth = 1;
     private bool _fitWidth = true;
+    private bool _fitPage;
+    private ViewMode _mode = ViewMode.Continuous;
+    private int _rotation; // 0, 90, 180 or 270, clockwise
+    private bool _night;
     private int _currentPage;
     private bool _updatingBox;
     private bool _updatingBar;
@@ -66,9 +74,12 @@ public sealed partial class ViewerPage : Page
     private bool _suspended; // the tab is hidden
     private bool _closed; // the tab was closed; nothing may touch the document again
     private ViewState? _resumeState; // position to restore when the tab is shown again
+    private static ThemeShadow? _pageShadow;
 
     /// <summary>Scroll position expressed in document DIPs.</summary>
     private double RealOffset => _pendingOffset ?? _windowStart + Scroller.VerticalOffset;
+
+    private int PageCount => _tops.Length;
 
     public ViewerPage()
     {
@@ -83,23 +94,35 @@ public sealed partial class ViewerPage : Page
         AddAccelerator((VirtualKey)187, () => StepZoom(1.2)); // Ctrl + '=' / '+'
         AddAccelerator(VirtualKey.Subtract, () => StepZoom(1 / 1.2));
         AddAccelerator((VirtualKey)189, () => StepZoom(1 / 1.2)); // Ctrl + '-'
-        AddAccelerator(VirtualKey.Number0, ApplyFitWidth);
-        // Ctrl+O (open) and F11 (full screen) are window-wide shortcuts handled by MainWindow.
+        AddAccelerator(VirtualKey.Number0, () => SetFixedZoom(1));
+        AddAccelerator(VirtualKey.NumberPad0, () => SetFixedZoom(1));
+        AddAccelerator(VirtualKey.Number1, ApplyFitWidth);
+        AddAccelerator(VirtualKey.NumberPad1, ApplyFitWidth);
+        AddAccelerator(VirtualKey.Up, () => GoToRow(-1));
+        AddAccelerator(VirtualKey.Down, () => GoToRow(1));
+        // Ctrl+O (open), Ctrl+W (close tab) and F11 (full screen) are window-wide shortcuts handled by MainWindow.
 
         Pages.PointerWheelChanged += OnPagesWheel;
         KeyDown += OnKeyDown;
         // The scroller would handle Home/End/PageUp/PageDown itself, but it only knows the current window.
         Scroller.PreviewKeyDown += OnKeyDown;
 
+        _night = _settings.NightMode;
+        NightToggle.IsChecked = _night;
         InitializeSelection();
+        InitializeCommands();
+        InitializeFind();
+        InitializeSidePane();
         ApplyPageListSetting();
+        UpdateViewModeButtons();
     }
 
-    private void AddAccelerator(VirtualKey key, Action action)
+    private void AddAccelerator(VirtualKey key, Action action, VirtualKeyModifiers modifiers = VirtualKeyModifiers.Control)
     {
-        var accelerator = new KeyboardAccelerator { Key = key, Modifiers = VirtualKeyModifiers.Control };
+        var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         accelerator.Invoked += (_, e) =>
         {
+            if (_doc is null) return;
             action();
             e.Handled = true;
         };
@@ -111,14 +134,15 @@ public sealed partial class ViewerPage : Page
     /// <summary>The reading position or zoom changed; raised at most about once a second.</summary>
     public event EventHandler? StateChanged;
 
-    /// <summary>The document cannot be shown (e.g. the password prompt was cancelled), so its tab should close.</summary>
+    /// <summary>The document cannot be shown (e.g. the password prompt was cancelled), or the user closed it.</summary>
     public event EventHandler? CloseRequested;
 
-    /// <summary>Starts loading a document, at <paramref name="view"/> or else where it was last read.</summary>
+    /// <summary>Starts loading a document, at <paramref name="view"/> or else the way it was last read.</summary>
     public void Open(string path, ViewState? view)
     {
         _path = path;
         TitleText.Text = System.IO.Path.GetFileName(_path);
+        ToolTipService.SetToolTip(TitleText, _path);
         Loc.Service.LanguageChanged += OnLanguageChanged;
         _ = LoadAsync(view);
     }
@@ -141,6 +165,7 @@ public sealed partial class ViewerPage : Page
         if (!_suspended || _closed) return;
         _suspended = false;
         ApplyPageListSetting();
+        if (_settings.NightMode != _night) SetNight(_settings.NightMode); // changed in another tab
         var state = _resumeState;
         _resumeState = null;
         RunWhenLoaded(() =>
@@ -158,6 +183,7 @@ public sealed partial class ViewerPage : Page
         SaveProgress();
         _closed = true;
         Loc.Service.LanguageChanged -= OnLanguageChanged;
+        CancelSearch();
         ReleaseAllFrames();
         Pages.Children.Clear();
         _framePool.Clear();
@@ -166,7 +192,7 @@ public sealed partial class ViewerPage : Page
         CloseTextLayer();
     }
 
-    /// <summary>The current position and zoom; null until the document is loaded.</summary>
+    /// <summary>The current position, zoom and view; null until the document is loaded.</summary>
     public ViewState? CaptureState()
     {
         if (_doc is null || _tops.Length == 0) return null;
@@ -174,20 +200,27 @@ public sealed partial class ViewerPage : Page
         var top = RealOffset;
         var page = PageAt(top);
         var fraction = Math.Max(0, (top - _tops[page]) / Math.Max(1, PageHeight(page)));
-        return new ViewState(page, fraction, _zoom, _fitWidth, Scroller.HorizontalOffset);
+        return new ViewState(page, fraction, _zoom, _fitWidth, Scroller.HorizontalOffset, _fitPage, _mode, _rotation);
     }
 
     private void ApplyView(ViewState view)
     {
         if (_doc is null || _suspended || _closed) return;
-        var page = Math.Clamp(view.Page, 0, _tops.Length - 1);
-        _fitWidth = view.FitWidth;
-        _zoom = Math.Clamp(view.FitWidth ? ViewportWidth / _maxPageWidth : view.Zoom, MinZoom, MaxZoom);
+        _mode = Enum.IsDefined(view.Mode) ? view.Mode : ViewMode.Continuous;
+        SetRotationSizes(((view.Rotation % 360) + 360) % 360 / 90 * 90);
+        ApplyScrollMode();
+        UpdateViewModeButtons();
+
+        var page = Math.Clamp(view.Page, 0, PageCount - 1);
+        _fitWidth = view.FitWidth && !view.FitPage;
+        _fitPage = view.FitPage;
+        _zoom = Math.Clamp(_fitPage ? FitPageZoom(page) : _fitWidth ? FitWidthZoom() : view.Zoom, MinZoom, MaxZoom);
+        ReleaseAllFrames();
         LayoutPages();
         Pages.UpdateLayout();
 
         // At the very top of a page, keep the gap above it in view, as page jumps do.
-        var offset = view.PageFraction > 0 ? _tops[page] + view.PageFraction * PageHeight(page) : _tops[page] - PageGap;
+        var offset = view.PageFraction > 0 ? _tops[page] + view.PageFraction * PageHeight(page) : PageStart(page);
         ScrollToOffset(offset, view.HorizontalOffset);
         SetCurrentPage(PageAt(RealOffset + Scroller.ViewportHeight / 3));
     }
@@ -242,21 +275,23 @@ public sealed partial class ViewerPage : Page
 
             _doc = doc;
             OpenTextLayer(password);
-            _sizes = sizes;
-            _maxPageWidth = Math.Max(1, sizes.Max(s => s.Width));
-            _tops = new double[count];
+            _baseSizes = sizes;
+            SetRotationSizes(0);
             _renderedWidth = new int[count];
             _generation = new int[count];
             _frames = new Border?[count];
+            _tops = new double[count];
             FillPageList();
 
             PageBox.Maximum = count;
-            PageBox.Width = Math.Max(64, 40 + 10 * count.ToString().Length);
+            PageBox.Width = Math.Max(44, 24 + 9 * count.ToString().Length);
             PageCountText.Text = $"/ {count}";
 
             var info = await _recent.GetAsync(_path);
             if (_closed) return;
-            var start = view ?? new ViewState(Page: Math.Clamp(info?.LastPage ?? 0, 0, count - 1));
+            FavoriteToggle.IsChecked = info?.IsFavorite == true;
+            UpdateFavoriteGlyph();
+            var start = view ?? info?.LastView ?? new ViewState();
 
             if (_suspended)
             {
@@ -269,6 +304,8 @@ public sealed partial class ViewerPage : Page
                 Scroller.Focus(FocusState.Programmatic);
             }
 
+            _ = LoadAnnotationsAsync();
+            _ = LoadOutlineAsync();
             await _recent.UpdateProgressAsync(_path, Math.Clamp(start.Page, 0, count - 1), count);
         }
         catch (Exception ex) when (_closed)
@@ -344,49 +381,69 @@ public sealed partial class ViewerPage : Page
 
     // ---------------------------------------------------------------- layout
 
-    /// <summary>Only pages near the viewport own a frame; frames are recycled, so the element count stays small.</summary>
+    /// <summary>Displayed sizes for a rotation: a quarter turn swaps width and height.</summary>
+    private void SetRotationSizes(int rotation)
+    {
+        _rotation = rotation;
+        var swap = rotation % 180 != 0;
+        _sizes = _baseSizes.Select(s => swap ? new Size(s.Height, s.Width) : s).ToArray();
+        _layoutSizes = _sizes.Select(s => (s.Width, s.Height)).ToArray();
+    }
+
+    /// <summary>
+    /// Only pages near the viewport own a frame; frames are recycled, so the element count stays small.
+    /// A frame is the page as displayed; inside it the page content (bitmap and highlight layer) keeps the page's
+    /// own orientation and is turned by a transform, so rotating never re-renders and highlights stay aligned.
+    /// </summary>
     private Border GetFrame(int i)
     {
         if (_frames[i] is { } existing) return existing;
         if (!_framePool.TryPop(out var frame))
         {
-            frame = new Border
+            _pageShadow ??= new ThemeShadow();
+            var content = new Grid
             {
-                Background = new SolidColorBrush(Microsoft.UI.Colors.White),
-                BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-                BorderThickness = new Thickness(1),
-                Child = new Grid
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new RotateTransform(),
+                Children =
                 {
-                    IsHitTestVisible = false,
-                    Children =
+                    new Image { Stretch = Stretch.Fill },
+                    new Viewbox
                     {
-                        new Image { Stretch = Stretch.Fill },
-                        new Viewbox
-                        {
-                            Stretch = Stretch.Fill,
-                            Child = new Canvas { Width = HighlightSpace, Height = HighlightSpace },
-                        },
+                        Stretch = Stretch.Fill,
+                        Child = new Canvas { Width = HighlightSpace, Height = HighlightSpace },
                     },
                 },
+            };
+            frame = new Border
+            {
+                Child = new Canvas { IsHitTestVisible = false, Children = { content } },
+                Shadow = _pageShadow,
+                Translation = new System.Numerics.Vector3(0, 0, 12),
                 Visibility = Visibility.Collapsed,
             };
             Pages.Children.Add(frame);
         }
+        frame.Background = PaperBrush();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(frame, Loc.Format("viewer.page", i + 1));
         _frames[i] = frame;
         DrawHighlights(i);
         return frame;
     }
 
-    private static Image FrameImage(Border frame) => (Image)((Grid)frame.Child).Children[0];
+    private Brush PaperBrush() => new SolidColorBrush(_night ? Windows.UI.Color.FromArgb(255, 25, 25, 25) : Microsoft.UI.Colors.White);
 
-    private static Canvas FrameHighlights(Border frame) => (Canvas)((Viewbox)((Grid)frame.Child).Children[1]).Child;
+    private static Grid FrameContent(Border frame) => (Grid)((Canvas)frame.Child).Children[0];
 
-    private double PageLeft(int page) => Math.Max(PagePadding, (Pages.Width - _sizes[page].Width * _zoom) / 2);
+    private static Image FrameImage(Border frame) => (Image)FrameContent(frame).Children[0];
+
+    private static Canvas FrameHighlights(Border frame) => (Canvas)((Viewbox)FrameContent(frame).Children[1]).Child;
+
+    private double PageLeft(int page) => _layout?.Lefts[page] ?? PagePadding;
 
     private void ReleaseFrame(int i)
     {
-        if (_frames[i] is not { } frame) return;
+        if (i < 0 || i >= _frames.Length || _frames[i] is not { } frame) return;
         _frames[i] = null;
         _generation[i]++; // drops a render still in flight for this page
         _renderedWidth[i] = 0;
@@ -399,26 +456,26 @@ public sealed partial class ViewerPage : Page
 
     private void LayoutPages()
     {
-        var y = PagePadding;
-        for (var i = 0; i < _frames.Length; i++)
-        {
-            _tops[i] = y;
-            y += _sizes[i].Height * _zoom + PageGap;
-        }
-
-        _total = y - PageGap + PagePadding;
+        if (_doc is null) return;
+        _layout = PageLayout.Build(_layoutSizes, _zoom, _mode, Scroller.ViewportWidth, Math.Max(100, Scroller.ViewportHeight),
+            PagePadding, PageGap);
+        _tops = _layout.Tops;
+        _total = _layout.Total;
         Pages.Height = Math.Min(_total, ScrollWindow.Extent);
-        ApplyCanvasWidth();
+        Pages.Width = _layout.Width;
 
         // The built-in scroll bar only knows the window, so long documents get one that spans the whole document.
         var windowed = _total > ScrollWindow.Extent;
-        Scroller.VerticalScrollBarVisibility = windowed ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto;
-        DocumentBar.Visibility = windowed ? Visibility.Visible : Visibility.Collapsed;
-        ZoomButton.Content = $"{_zoom * 100:0}%";
+        Scroller.VerticalScrollBarVisibility = windowed || _mode == ViewMode.SinglePage
+            ? ScrollBarVisibility.Hidden
+            : ScrollBarVisibility.Auto;
+        DocumentBar.Visibility = windowed && _mode != ViewMode.SinglePage ? Visibility.Visible : Visibility.Collapsed;
+        UpdateZoomBox();
     }
 
-    private void ApplyCanvasWidth() =>
-        Pages.Width = Math.Max(_maxPageWidth * _zoom + 2 * PagePadding, Scroller.ViewportWidth);
+    /// <summary>Single page mode turns pages with the wheel and keys, so the scroller must not scroll by itself.</summary>
+    private void ApplyScrollMode() =>
+        Scroller.VerticalScrollMode = _mode == ViewMode.SinglePage ? ScrollMode.Disabled : ScrollMode.Enabled;
 
     /// <summary>Places the pages in [from, to] at their on-screen positions and hides the rest.</summary>
     private void PositionPages(int from, int to)
@@ -429,8 +486,20 @@ public sealed partial class ViewerPage : Page
         for (var i = from; i <= to; i++)
         {
             var frame = GetFrame(i);
-            frame.Width = _sizes[i].Width * _zoom;
-            frame.Height = _sizes[i].Height * _zoom;
+            var width = _sizes[i].Width * _zoom;
+            var height = _sizes[i].Height * _zoom;
+            frame.Width = width;
+            frame.Height = height;
+
+            var content = FrameContent(frame);
+            var baseWidth = _baseSizes[i].Width * _zoom;
+            var baseHeight = _baseSizes[i].Height * _zoom;
+            content.Width = baseWidth;
+            content.Height = baseHeight;
+            Canvas.SetLeft(content, (width - baseWidth) / 2);
+            Canvas.SetTop(content, (height - baseHeight) / 2);
+            ((RotateTransform)content.RenderTransform).Angle = _rotation;
+
             Canvas.SetTop(frame, _tops[i] - _windowStart);
             Canvas.SetLeft(frame, PageLeft(i));
             frame.Visibility = Visibility.Visible;
@@ -439,12 +508,26 @@ public sealed partial class ViewerPage : Page
         _shownTo = to;
     }
 
-    private int PageAt(double y)
+    /// <summary>The page at a document offset (the first page of its row when two pages are side by side).</summary>
+    private int PageAt(double y) => _layout?.PageAt(y) ?? 0;
+
+    private int PagesPerRow => PageLayout.PagesPerRow(_mode);
+
+    private int RowStart(int page) => PageLayout.RowStart(page, _mode);
+
+    /// <summary>Document offset to scroll to for a page: the gap above it, or the start of its screen in single page mode.</summary>
+    private double PageStart(int page)
     {
-        if (_tops.Length == 0) return 0;
-        var index = Array.BinarySearch(_tops, y);
-        if (index < 0) index = ~index - 1;
-        return Math.Clamp(index, 0, _tops.Length - 1);
+        page = RowStart(Math.Clamp(page, 0, PageCount - 1));
+        return _tops[page] - (_mode == ViewMode.SinglePage ? PagePadding : PageGap);
+    }
+
+    private double RowHeight(int page)
+    {
+        var start = RowStart(page);
+        double height = 0;
+        for (var i = start; i < Math.Min(PageCount, start + PagesPerRow); i++) height = Math.Max(height, PageHeight(i));
+        return height;
     }
 
     private void SetZoom(double zoom)
@@ -454,12 +537,12 @@ public sealed partial class ViewerPage : Page
 
         // Keep the page under the top of the viewport (and the position inside it) stable.
         var page = PageAt(RealOffset);
-        var fraction = (RealOffset - _tops[page]) / Math.Max(1, _sizes[page].Height * _zoom);
+        var fraction = (RealOffset - _tops[page]) / Math.Max(1, PageHeight(page));
 
         _zoom = zoom;
         LayoutPages();
         Pages.UpdateLayout();
-        ScrollToOffset(_tops[page] + fraction * _sizes[page].Height * _zoom);
+        ScrollToOffset(_mode == ViewMode.SinglePage && fraction <= 0 ? PageStart(page) : _tops[page] + fraction * PageHeight(page));
         RestartSaveTimer();
     }
 
@@ -468,23 +551,50 @@ public sealed partial class ViewerPage : Page
     private void StepZoom(double factor)
     {
         _fitWidth = false;
+        _fitPage = false;
         SetZoom(_zoom * factor);
+    }
+
+    private void SetFixedZoom(double zoom)
+    {
+        _fitWidth = false;
+        _fitPage = false;
+        SetZoom(zoom);
     }
 
     private double ViewportWidth => Math.Max(100, Scroller.ActualWidth - 2 * PagePadding - 20);
 
+    private double FitWidthZoom() => ViewportWidth / PageLayout.MaxRowWidth(_layoutSizes, _mode, PageGap);
+
+    private double FitPageZoom(int page)
+    {
+        var (width, height) = PageLayout.RowSize(_layoutSizes, _mode, page, PageGap);
+        var availableHeight = Math.Max(100, Scroller.ActualHeight - 2 * PagePadding);
+        return Math.Min(ViewportWidth / Math.Max(1, width), availableHeight / Math.Max(1, height));
+    }
+
     private void ApplyFitWidth()
     {
         _fitWidth = true;
-        SetZoom(ViewportWidth / _maxPageWidth);
+        _fitPage = false;
+        SetZoom(FitWidthZoom());
+    }
+
+    private void ApplyFitPage()
+    {
+        if (_doc is null) return;
+        _fitWidth = false;
+        _fitPage = true;
+        var page = _currentPage;
+        SetZoom(FitPageZoom(page));
+        ScrollToPage(page);
     }
 
     private void ScrollToPage(int page)
     {
         if (_doc is null) return;
-        page = Math.Clamp(page, 0, _tops.Length - 1);
         Pages.UpdateLayout();
-        ScrollToOffset(_tops[page] - PageGap);
+        ScrollToOffset(PageStart(page));
     }
 
     /// <summary>Scrolls to a document offset, sliding the scrollable window first when it needs to move.</summary>
@@ -523,17 +633,18 @@ public sealed partial class ViewerPage : Page
 
     private void UpdateVisible()
     {
-        if (_doc is null || _suspended) return;
+        if (_doc is null || _suspended || _layout is null) return;
 
         var top = RealOffset;
         var first = PageAt(top);
-        var last = PageAt(top + Scroller.ViewportHeight);
-        PositionPages(Math.Max(0, first - KeepAround), Math.Min(_frames.Length - 1, last + KeepAround));
+        var last = Math.Min(PageCount - 1, PageAt(top + Scroller.ViewportHeight) + PagesPerRow - 1);
+        var around = KeepAround * PagesPerRow;
+        PositionPages(Math.Max(0, first - around), Math.Min(PageCount - 1, last + around));
 
         // Zoomed in, a single page is huge: render only what is on screen and keep fewer pages around.
-        var ahead = _zoom > 2 ? 0 : 1;
-        var keep = _zoom > 2 ? 1 : KeepAround;
-        for (var i = Math.Max(0, first - ahead); i <= Math.Min(_frames.Length - 1, last + ahead); i++)
+        var ahead = _zoom > 2 ? 0 : PagesPerRow;
+        var keep = _zoom > 2 ? PagesPerRow : around;
+        for (var i = Math.Max(0, first - ahead); i <= Math.Min(PageCount - 1, last + ahead); i++)
         {
             var target = TargetPixelWidth(i);
             if (_renderedWidth[i] != target) _ = RenderPageAsync(i, target);
@@ -547,7 +658,7 @@ public sealed partial class ViewerPage : Page
             _generation[i]++;
             _renderedWidth[i] = 0;
             _rendered.Remove(i);
-            FrameImage(_frames[i]!).Source = null;
+            if (_frames[i] is { } frame) FrameImage(frame).Source = null;
         }
 
         var current = PageAt(top + Scroller.ViewportHeight / 3);
@@ -555,10 +666,11 @@ public sealed partial class ViewerPage : Page
         SyncDocumentBar(top);
     }
 
+    /// <summary>Bitmap width for a page, in pixels of the page's own (unrotated) orientation.</summary>
     private int TargetPixelWidth(int page)
     {
         var scale = XamlRoot?.RasterizationScale ?? 1;
-        var size = _sizes[page];
+        var size = _baseSizes[page];
         var aspect = size.Height / size.Width;
         var width = Math.Ceiling(size.Width * _zoom * scale);
         width = Math.Min(width, Math.Min(MaxBitmapWidth, Math.Min(MaxBitmapHeight / aspect, Math.Sqrt(MaxBitmapPixels / aspect))));
@@ -573,6 +685,7 @@ public sealed partial class ViewerPage : Page
         var generation = ++_generation[index];
         _renderedWidth[index] = pixelWidth;
         _rendered.Add(index);
+        var night = _night;
         var entered = false;
         try
         {
@@ -580,7 +693,7 @@ public sealed partial class ViewerPage : Page
             entered = true;
             if (generation != _generation[index] || doc != _doc) return; // superseded while queued
 
-            var size = _sizes[index];
+            var size = _baseSizes[index];
             var pixelHeight = (uint)Math.Max(1, Math.Round(pixelWidth * size.Height / size.Width));
 
             using var stream = new InMemoryRandomAccessStream();
@@ -595,11 +708,10 @@ public sealed partial class ViewerPage : Page
 
             if (generation != _generation[index] || doc != _doc) return;
 
-            var bitmap = new BitmapImage();
-            await bitmap.SetSourceAsync(stream);
-            if (generation != _generation[index] || doc != _doc) return;
+            var bitmap = await PdfRenderService.ToImageAsync(stream, night);
+            if (generation != _generation[index] || doc != _doc || night != _night) return;
 
-            FrameImage(GetFrame(index)).Source = bitmap;
+            if (_frames[index] is { } frame) FrameImage(frame).Source = bitmap;
         }
         catch (Exception ex)
         {
@@ -612,6 +724,20 @@ public sealed partial class ViewerPage : Page
         }
     }
 
+    /// <summary>Drops every page bitmap so the visible ones render again (after night mode changes).</summary>
+    private void RerenderAll()
+    {
+        foreach (var i in _rendered.ToList())
+        {
+            _generation[i]++;
+            _renderedWidth[i] = 0;
+        }
+        _rendered.Clear();
+        for (var i = _shownFrom; i <= _shownTo; i++)
+            if (_frames[i] is { } frame) frame.Background = PaperBrush();
+        UpdateVisible();
+    }
+
     // ---------------------------------------------------------------- current page
 
     private void SetCurrentPage(int page)
@@ -620,7 +746,14 @@ public sealed partial class ViewerPage : Page
         _updatingBox = true;
         PageBox.Value = page + 1;
         _updatingBox = false;
+        var count = Math.Max(1, PageCount);
+        var last = Math.Min(count, RowStart(page) + PagesPerRow);
+        StatusPageText.Text = Loc.Format("doc.pageOf", page + 1, count);
+        ReadProgress.Value = last * 100.0 / count;
+        PreviousButton.IsEnabled = page > 0;
+        NextButton.IsEnabled = RowStart(page) + PagesPerRow < count;
         SyncPageList();
+        UpdateBookmarkToggle();
         RestartSaveTimer();
     }
 
@@ -631,12 +764,25 @@ public sealed partial class ViewerPage : Page
         _saveTimer.Start();
     }
 
-    /// <summary>Records the page in the library and lets the tab session save the full position.</summary>
+    /// <summary>Records the page and view in the library and lets the tab session save the full position.</summary>
     private void SaveProgress()
     {
         if (_doc is null || _closed) return;
-        _ = _recent.UpdateProgressAsync(_path, _currentPage, (int)_doc.PageCount);
+        if (CaptureState() is { } state) _ = _recent.SaveViewAsync(_path, state, (int)_doc.PageCount);
         StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void GoToRow(int step)
+    {
+        if (_doc is null) return;
+        var target = Math.Clamp(RowStart(_currentPage) + step * PagesPerRow, 0, PageCount - 1);
+        if (_fitPage)
+        {
+            // Pages of different sizes each fit the window in turn.
+            _zoom = Math.Clamp(FitPageZoom(target), MinZoom, MaxZoom);
+            LayoutPages();
+        }
+        ScrollToPage(target);
     }
 
     // ---------------------------------------------------------------- events
@@ -666,9 +812,15 @@ public sealed partial class ViewerPage : Page
     private void OnScrollerSizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (_doc is null || _suspended) return;
-        ApplyCanvasWidth();
-        if (_fitWidth) SetZoom(ViewportWidth / _maxPageWidth);
-        else UpdateVisible();
+        if (_fitWidth) SetZoom(FitWidthZoom());
+        else if (_fitPage) SetZoom(FitPageZoom(_currentPage));
+        else
+        {
+            var state = CaptureState();
+            LayoutPages();
+            if (state is not null && _mode == ViewMode.SinglePage) ScrollToPage(state.Page);
+            else UpdateVisible();
+        }
     }
 
     private void OnPageBoxChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -685,27 +837,81 @@ public sealed partial class ViewerPage : Page
         Scroller.Focus(FocusState.Programmatic);
     }
 
+    /// <summary>
+    /// Ctrl+wheel zooms around the pointer: the document point under it stays under it. In single page mode the
+    /// wheel scrolls through a page taller than the window and then turns to the next or previous one.
+    /// </summary>
     private void OnPagesWheel(object sender, PointerRoutedEventArgs e)
     {
-        if (!e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control)) return;
-        var delta = e.GetCurrentPoint(Scroller).Properties.MouseWheelDelta;
-        StepZoom(delta > 0 ? 1.1 : 1 / 1.1);
+        if (_doc is null) return;
+        var point = e.GetCurrentPoint(Scroller);
+        var delta = point.Properties.MouseWheelDelta;
+
+        if (e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control))
+        {
+            ZoomAround(point.Position, delta > 0 ? 1.1 : 1 / 1.1);
+            e.Handled = true;
+            return;
+        }
+
+        if (_mode != ViewMode.SinglePage || point.Properties.IsHorizontalMouseWheel) return;
+        TurnOrScroll(delta < 0 ? 1 : -1, WheelStep);
         e.Handled = true;
+    }
+
+    /// <summary>Single page mode: scrolls inside the current page while there is more of it, then turns the page.</summary>
+    private void TurnOrScroll(int direction, double step)
+    {
+        var row = RowStart(_currentPage);
+        var top = RealOffset;
+        var viewport = Scroller.ViewportHeight;
+        var pageTop = _tops[row] - PagePadding;
+        var pageBottom = _tops[row] + RowHeight(row) + PagePadding;
+
+        if (direction > 0 && top + viewport < pageBottom - 1) ScrollToOffset(Math.Min(top + step, pageBottom - viewport));
+        else if (direction < 0 && top > pageTop + 1) ScrollToOffset(Math.Max(top - step, pageTop));
+        else GoToRow(direction);
+    }
+
+    private void ZoomAround(Point pointer, double factor)
+    {
+        // The document point under the pointer, relative to its page, before zooming.
+        var docY = RealOffset + pointer.Y;
+        var page = PageAt(docY);
+        var fy = (docY - _tops[page]) / Math.Max(1, PageHeight(page));
+        var docX = Scroller.HorizontalOffset + pointer.X;
+        var fx = (docX - PageLeft(page)) / Math.Max(1, _sizes[page].Width * _zoom);
+
+        _fitWidth = false;
+        _fitPage = false;
+        _zoom = Math.Clamp(_zoom * factor, MinZoom, MaxZoom);
+        LayoutPages();
+        Pages.UpdateLayout();
+
+        var newY = _tops[page] + fy * PageHeight(page) - pointer.Y;
+        var newX = PageLeft(page) + fx * _sizes[page].Width * _zoom - pointer.X;
+        ScrollToOffset(newY, Math.Max(0, newX));
+        RestartSaveTimer();
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_doc is null || e.OriginalSource is TextBox or PasswordBox or NumberBox) return;
+        if (_doc is null || e.OriginalSource is TextBox or PasswordBox or NumberBox or ComboBox) return;
         if (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
                 .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) return;
 
-        var page = Scroller.ViewportHeight * 0.9;
+        var screen = Scroller.ViewportHeight * 0.9;
+        var single = _mode == ViewMode.SinglePage;
         switch (e.Key)
         {
             case VirtualKey.Home: ScrollToPage(0); break;
-            case VirtualKey.End: ScrollToPage(_frames.Length - 1); break;
-            case VirtualKey.PageDown or VirtualKey.Space: ScrollBy(page); break;
-            case VirtualKey.PageUp: ScrollBy(-page); break;
+            case VirtualKey.End: ScrollToPage(PageCount - 1); break;
+            case VirtualKey.PageDown or VirtualKey.Space when single: GoToRow(1); break;
+            case VirtualKey.PageUp when single: GoToRow(-1); break;
+            case VirtualKey.Down when single: TurnOrScroll(1, 60); break;
+            case VirtualKey.Up when single: TurnOrScroll(-1, 60); break;
+            case VirtualKey.PageDown or VirtualKey.Space: ScrollBy(screen); break;
+            case VirtualKey.PageUp: ScrollBy(-screen); break;
             case VirtualKey.Down: ScrollBy(60); break;
             case VirtualKey.Up: ScrollBy(-60); break;
             case VirtualKey.Right: Scroller.ChangeView(Scroller.HorizontalOffset + 60, null, null, true); break;
@@ -723,28 +929,81 @@ public sealed partial class ViewerPage : Page
         for (var i = 0; i < _frames.Length; i++)
             if (_frames[i] is { } frame)
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(frame, Loc.Format("viewer.page", i + 1));
+        if (_doc is not null) SetCurrentPage(_currentPage);
+        FillZoomBox();
+        UpdateZoomBox();
+        UpdateFindCount();
+        RefreshNotes();
     }
 
-    private void OnBack(object sender, RoutedEventArgs e) =>
-        App.Services.GetRequiredService<INavigationService>().GoBack();
-
+    private void OnPreviousPage(object sender, RoutedEventArgs e) => GoToRow(-1);
+    private void OnNextPage(object sender, RoutedEventArgs e) => GoToRow(1);
     private void OnZoomIn(object sender, RoutedEventArgs e) => StepZoom(1.2);
     private void OnZoomOut(object sender, RoutedEventArgs e) => StepZoom(1 / 1.2);
     private void OnFitWidth(object sender, RoutedEventArgs e) => ApplyFitWidth();
 
-    private void OnFitPage(object sender, RoutedEventArgs e)
+    // ---------------------------------------------------------------- zoom box
+
+    private static readonly double[] ZoomPresets = [0.5, 0.75, 1, 1.25, 1.5, 2, 4];
+    private bool _updatingZoomBox;
+
+    private void FillZoomBox()
     {
-        if (_doc is null) return;
-        _fitWidth = false;
-        var size = _sizes[_currentPage];
-        var availableHeight = Math.Max(100, Scroller.ActualHeight - 2 * PagePadding);
-        SetZoom(Math.Min(ViewportWidth / size.Width, availableHeight / size.Height));
-        ScrollToPage(_currentPage);
+        _updatingZoomBox = true;
+        ZoomBox.Items.Clear();
+        foreach (var preset in ZoomPresets) ZoomBox.Items.Add($"{preset * 100:0}%");
+        ZoomBox.Items.Add(Loc.Get("viewer.fitWidth.name"));
+        ZoomBox.Items.Add(Loc.Get("viewer.fitPage"));
+        _updatingZoomBox = false;
     }
 
-    private void OnZoomPreset(object sender, RoutedEventArgs e)
+    /// <summary>The box always shows the zoom as a percentage, whichever way it was chosen.</summary>
+    private void UpdateZoomBox()
     {
-        _fitWidth = false;
-        SetZoom(double.Parse((string)((FrameworkElement)sender).Tag, System.Globalization.CultureInfo.InvariantCulture));
+        if (ZoomBox.Items.Count == 0) FillZoomBox();
+        _updatingZoomBox = true;
+        ZoomBox.SelectedIndex = -1;
+        ZoomBox.Text = $"{_zoom * 100:0}%";
+        _updatingZoomBox = false;
+    }
+
+    private void OnZoomBoxSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingZoomBox || _doc is null || ZoomBox.SelectedIndex < 0) return;
+        var index = ZoomBox.SelectedIndex;
+        // Applying changes the box's own selection, which it does not allow while this event is raised.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (index < ZoomPresets.Length) SetFixedZoom(ZoomPresets[index]);
+            else if (index == ZoomPresets.Length) ApplyFitWidth();
+            else ApplyFitPage();
+            UpdateZoomBox();
+            Scroller.Focus(FocusState.Programmatic);
+        });
+    }
+
+    private void OnZoomBoxTextSubmitted(ComboBox sender, ComboBoxTextSubmittedEventArgs args)
+    {
+        args.Handled = true;
+        var text = args.Text.Replace("%", string.Empty).Trim();
+        if (double.TryParse(text, System.Globalization.NumberStyles.Float, Loc.Service.Culture, out var percent)
+            || double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out percent))
+            SetFixedZoom(percent / 100);
+        DispatcherQueue.TryEnqueue(UpdateZoomBox);
+    }
+
+    /// <summary>On narrow windows the zoom buttons go first, then page stepping; the page box and zoom box stay.</summary>
+    private void OnToolbarSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var width = e.NewSize.Width;
+        var zoomButtons = width < 820 ? Visibility.Collapsed : Visibility.Visible;
+        ZoomOutButton.Visibility = zoomButtons;
+        ZoomInButton.Visibility = zoomButtons;
+        FitWidthButton.Visibility = zoomButtons;
+        var stepping = width < 600 ? Visibility.Collapsed : Visibility.Visible;
+        PreviousButton.Visibility = stepping;
+        NextButton.Visibility = stepping;
+        PageCountText.Visibility = stepping;
+        TitleText.Visibility = width < 520 ? Visibility.Collapsed : Visibility.Visible;
     }
 }

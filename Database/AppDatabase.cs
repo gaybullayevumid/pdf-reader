@@ -47,8 +47,37 @@ public sealed class AppDatabase
                 title         TEXT NOT NULL,
                 created       INTEGER NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS ix_bookmarks_document ON bookmarks(document_path, page);
+
+            CREATE TABLE IF NOT EXISTS highlights (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                document_path TEXT NOT NULL,
+                page          INTEGER NOT NULL,
+                start_glyph   INTEGER NOT NULL,
+                end_glyph     INTEGER NOT NULL,
+                text          TEXT NOT NULL,
+                created       INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_highlights_document ON highlights(document_path, page);
             """;
         command.ExecuteNonQuery();
+
+        // Columns added after the first release; older databases get them here.
+        AddColumnIfMissing(connection, "documents", "fit_mode", "INTEGER NOT NULL DEFAULT 1");
+        AddColumnIfMissing(connection, "documents", "view_mode", "INTEGER NOT NULL DEFAULT 0");
+        AddColumnIfMissing(connection, "documents", "rotation", "INTEGER NOT NULL DEFAULT 0");
         _logger.LogInformation("Database ready");
+    }
+
+    private static void AddColumnIfMissing(SqliteConnection connection, string table, string column, string definition)
+    {
+        using var check = connection.CreateCommand();
+        check.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $name";
+        check.Parameters.AddWithValue("$name", column);
+        if (Convert.ToInt64(check.ExecuteScalar()) > 0) return;
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition}";
+        alter.ExecuteNonQuery();
     }
 }

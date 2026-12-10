@@ -11,6 +11,36 @@ public sealed partial class PdfDocumentInfo : ObservableObject
     public DateTimeOffset LastOpened { get; init; }
     public int LastPage { get; init; }
     public int PageCount { get; init; }
+    public double Zoom { get; init; } = 1;
+
+    /// <summary>0 = fixed zoom, 1 = fit width, 2 = fit page.</summary>
+    public int FitMode { get; init; } = 1;
+
+    public Core.ViewMode ViewMode { get; init; }
+    public int Rotation { get; init; }
+
+    /// <summary>How the document was last shown, to reopen it the same way.</summary>
+    public Core.ViewState LastView => new(
+        Page: Math.Clamp(LastPage, 0, Math.Max(0, PageCount - 1)),
+        Zoom: Zoom > 0 ? Zoom : 1,
+        FitWidth: FitMode == 1,
+        FitPage: FitMode == 2,
+        Mode: ViewMode,
+        Rotation: Rotation);
+
+    /// <summary>Thumbnail for library cards; filled in by the page that shows it.</summary>
+    [ObservableProperty]
+    public partial Microsoft.UI.Xaml.Media.ImageSource? Thumbnail { get; set; }
+
+    /// <summary>Second line of a library card: where reading stopped, or the folder for unread files.</summary>
+    public string CardSubtitle => HasProgress ? PageProgressText : Folder;
+
+    /// <summary>"Page 12 of 240 · 5%" on the Continue reading card; "Not started yet" before the first read.</summary>
+    public string ContinueText => HasProgress ? ProgressText : Loc.Get("doc.notStarted");
+
+    public string PageProgressText => HasProgress
+        ? Loc.Format("doc.pageOf", Math.Clamp(LastPage, 0, PageCount - 1) + 1, PageCount)
+        : string.Empty;
 
     [ObservableProperty]
     public partial bool IsFavorite { get; set; }

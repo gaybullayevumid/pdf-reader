@@ -11,6 +11,8 @@ namespace PdfReader.ViewModels;
 public sealed partial class LibraryViewModel(
     IRecentFilesService recent,
     IDocumentOpener opener,
+    INavigationService navigation,
+    IPdfRenderService render,
     ILocalizationService loc,
     ILogger<LibraryViewModel> logger) : ObservableObject
 {
@@ -28,6 +30,16 @@ public sealed partial class LibraryViewModel(
 
     [ObservableProperty]
     public partial string Title { get; set; } = string.Empty;
+
+    /// <summary>The document to pick up again on Home: the most recently opened one that still exists.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasContinue))]
+    public partial PdfDocumentInfo? Continue { get; set; }
+
+    public bool HasContinue => Continue is not null;
+
+    /// <summary>Raised after the documents are reloaded.</summary>
+    public event EventHandler? Refreshed;
 
     [ObservableProperty]
     public partial string EmptyTitle { get; set; } = string.Empty;
@@ -86,8 +98,10 @@ public sealed partial class LibraryViewModel(
             if (cts.IsCancellationRequested) return;
             Documents.Clear();
             foreach (var item in items) Documents.Add(item);
+            Continue = items.FirstOrDefault(d => d.Exists);
             IsLoaded = true;
             OnPropertyChanged(nameof(IsEmpty));
+            Refreshed?.Invoke(this, EventArgs.Empty);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -102,6 +116,21 @@ public sealed partial class LibraryViewModel(
 
     [RelayCommand]
     private Task PickAsync() => opener.PickAndOpenAsync();
+
+    [RelayCommand]
+    private void SeeAll() => navigation.NavigateTo("recent");
+
+    /// <summary>Fills in the cover thumbnails of the listed documents, one at a time, from a small cache.</summary>
+    public async Task LoadThumbnailsAsync(double width, double scale)
+    {
+        var cts = _loadCts;
+        foreach (var document in Documents.ToList())
+        {
+            if (cts?.IsCancellationRequested == true) return;
+            if (document.Thumbnail is null)
+                document.Thumbnail = await render.RenderThumbnailAsync(document.Path, 0, width, scale);
+        }
+    }
 
     public async Task ToggleFavoriteAsync(PdfDocumentInfo document)
     {

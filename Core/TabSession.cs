@@ -11,7 +11,18 @@ public sealed record ViewState(
     double PageFraction = 0,
     double Zoom = 1,
     bool FitWidth = true,
-    double HorizontalOffset = 0);
+    double HorizontalOffset = 0,
+    bool FitPage = false,
+    ViewMode Mode = ViewMode.Continuous,
+    int Rotation = 0);
+
+/// <summary>How pages are laid out: one at a time, one under another, or two side by side.</summary>
+public enum ViewMode
+{
+    Continuous = 0,
+    SinglePage = 1,
+    TwoPages = 2,
+}
 
 /// <summary>One open tab as persisted between runs.</summary>
 public sealed record TabEntry(string Path, ViewState? View = null);

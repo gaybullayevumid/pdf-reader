@@ -32,7 +32,10 @@ public sealed partial class ViewerPage
     private bool _selecting;
     private Point _dragPoint; // pointer position relative to the scroller while dragging
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _autoScroll;
-    private Brush? _highlightBrush;
+    private Brush? _highlightBrush; // selection
+    private Brush? _markerBrush; // saved highlights
+    private Brush? _matchBrush; // search matches
+    private Brush? _currentMatchBrush;
     private PageLink? _pressedLink; // the link under a mouse press; followed on release unless text was dragged
     private Point _pressPoint;
     private string? _hoverUri;
@@ -90,18 +93,48 @@ public sealed partial class ViewerPage
 
     // ---------------------------------------------------------------- hit testing
 
-    /// <summary>The page under a point relative to the scroller, and the point in that page's fractions.</summary>
+    /// <summary>
+    /// The page under a point relative to the scroller, and the point in that page's own fractions (0..1 across and
+    /// down the page as stored in the file, whatever the rotation), which is what the text layer uses.
+    /// </summary>
     private (int Page, double X, double Y) HitPage(Point scrollerPoint)
     {
         var docY = RealOffset + scrollerPoint.Y;
         var x = Scroller.HorizontalOffset + scrollerPoint.X;
         var page = PageAt(docY);
 
-        // In the gap below a page, the next page is closer when the point is past the middle of the gap.
-        if (page + 1 < _tops.Length && docY > _tops[page] + PageHeight(page) + PageGap / 2) page++;
+        // In the gap below a row, the next row is closer when the point is past the middle of the gap.
+        var next = RowStart(page) + PagesPerRow;
+        if (next < _tops.Length && docY > _tops[page] + RowHeight(page) + PageGap / 2) page = next;
 
-        return (page, (x - PageLeft(page)) / (_sizes[page].Width * _zoom), (docY - _tops[page]) / PageHeight(page));
+        // Side by side, the right page starts halfway through the gap between the two.
+        if (_mode == ViewMode.TwoPages && page + 1 < _tops.Length && RowStart(page + 1) == page
+            && x >= PageLeft(page + 1) - PageGap * _zoom / 2)
+            page++;
+
+        var dx = (x - PageLeft(page)) / (_sizes[page].Width * _zoom);
+        var dy = (docY - _tops[page]) / PageHeight(page);
+        var (u, v) = ToPageSpace(dx, dy);
+        return (page, u, v);
     }
+
+    /// <summary>Displayed fractions to the page's own fractions, undoing the clockwise rotation.</summary>
+    private (double U, double V) ToPageSpace(double x, double y) => _rotation switch
+    {
+        90 => (y, 1 - x),
+        180 => (1 - x, 1 - y),
+        270 => (1 - y, x),
+        _ => (x, y),
+    };
+
+    /// <summary>How far down the displayed page a point of the page's own space is.</summary>
+    private double DisplayedY(double u, double v) => _rotation switch
+    {
+        90 => u,
+        180 => 1 - v,
+        270 => 1 - u,
+        _ => v,
+    };
 
     /// <summary>The caret under a point; loads the page's text when it is not cached yet.</summary>
     private async Task<TextPosition?> CaretAtAsync(Point scrollerPoint)
@@ -202,11 +235,18 @@ public sealed partial class ViewerPage
         if (link.TargetPage is not { } page || page < 0 || page >= _tops.Length) return;
 
         // The destination's top is in PDF points from the bottom of the page; page sizes are in DIPs (96 per inch).
-        var offset = _tops[page] - PageGap;
-        if (link.TargetTop is { } top && _sizes[page].Height > 0)
+        GoToDestination(page, link.TargetTop);
+    }
+
+    /// <summary>Scrolls to a page, at a destination top (PDF points from the bottom of the page) when one is known.</summary>
+    private void GoToDestination(int page, double? top)
+    {
+        page = Math.Clamp(page, 0, _tops.Length - 1);
+        var offset = PageStart(page);
+        if (top is { } t && _baseSizes[page].Height > 0 && _mode != ViewMode.SinglePage)
         {
-            var fraction = Math.Clamp(1 - top * 96 / 72 / _sizes[page].Height, 0, 1);
-            offset = _tops[page] + fraction * PageHeight(page) - PageGap;
+            var v = Math.Clamp(1 - t * 96 / 72 / _baseSizes[page].Height, 0, 1);
+            offset = _tops[page] + DisplayedY(0.5, v) * PageHeight(page) - PageGap;
         }
         Pages.UpdateLayout();
         ScrollToOffset(offset);
@@ -301,7 +341,22 @@ public sealed partial class ViewerPage
         };
         selectAll.Click += (_, _) => SelectAll();
 
-        var menu = new MenuFlyout { Items = { copy, selectAll } };
+        var highlight = new MenuFlyoutItem
+        {
+            Text = Loc.Get("viewer.highlight"),
+            Icon = new FontIcon { Glyph = "\uE7E6" },
+            IsEnabled = HasSelection,
+            KeyboardAcceleratorTextOverride = "Ctrl+H",
+        };
+        highlight.Click += (_, _) => _ = HighlightSelectionAsync();
+
+        var menu = new MenuFlyout { Items = { copy, selectAll, highlight } };
+        if (HighlightAt(e.GetPosition(Scroller)) is { } existing)
+        {
+            var remove = new MenuFlyoutItem { Text = Loc.Get("viewer.removeHighlight"), Icon = new FontIcon { Glyph = "\uE74D" } };
+            remove.Click += (_, _) => _ = RemoveHighlightAsync(existing);
+            menu.Items.Add(remove);
+        }
         menu.ShowAt(Pages, e.GetPosition(Pages));
         e.Handled = true;
     }
@@ -332,13 +387,21 @@ public sealed partial class ViewerPage
         for (var i = _shownFrom; i <= _shownTo; i++) DrawHighlights(i);
     }
 
-    /// <summary>Draws the selection on a page's frame; a page whose text is still loading is drawn when it arrives.</summary>
+    /// <summary>
+    /// Draws a page's markup on its frame, bottom to top: saved highlights, search matches, the selection.
+    /// A page whose text is still loading is drawn when it arrives.
+    /// </summary>
     private void DrawHighlights(int page)
     {
-        if (_frames[page] is not { } frame) return;
+        if (page < 0 || page >= _frames.Length || _frames[page] is not { } frame) return;
         var layer = FrameHighlights(frame);
         layer.Children.Clear();
-        if (_text is not { } text || SelectedRange(page) is not { } range) return;
+        if (_text is not { } text) return;
+
+        var selection = SelectedRange(page);
+        var saved = _highlights.GetValueOrDefault(page);
+        var matches = _matchesByPage.GetValueOrDefault(page);
+        if (selection is null && saved is null && matches is null) return;
 
         if (text.TryGet(page) is not { } pageText)
         {
@@ -346,12 +409,30 @@ public sealed partial class ViewerPage
             return;
         }
 
-        _highlightBrush ??= new SolidColorBrush((Windows.UI.Color)Application.Current.Resources["SystemAccentColor"]) { Opacity = 0.35 };
-        foreach (var box in pageText.Highlight(range.Start, range.End))
+        var accent = (Windows.UI.Color)Application.Current.Resources["SystemAccentColor"];
+        _highlightBrush ??= new SolidColorBrush(accent) { Opacity = 0.35 };
+        _markerBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 214, 10)) { Opacity = _night ? 0.35 : 0.45 };
+        _matchBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 170, 0)) { Opacity = 0.35 };
+        _currentMatchBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 120, 0)) { Opacity = 0.6 };
+
+        if (saved is not null)
+            foreach (var h in saved) AddBoxes(layer, pageText.Highlight(h.Start, h.End), _markerBrush);
+        if (matches is not null)
+            foreach (var index in matches)
+            {
+                var m = _matches[index];
+                AddBoxes(layer, pageText.Highlight(m.Start, m.End), index == _currentMatch ? _currentMatchBrush : _matchBrush);
+            }
+        if (selection is { } range) AddBoxes(layer, pageText.Highlight(range.Start, range.End), _highlightBrush);
+    }
+
+    private static void AddBoxes(Canvas layer, IEnumerable<TextRect> boxes, Brush brush)
+    {
+        foreach (var box in boxes)
         {
             var rect = new Rectangle
             {
-                Fill = _highlightBrush,
+                Fill = brush,
                 Width = (box.Right - box.Left) * HighlightSpace,
                 Height = (box.Bottom - box.Top) * HighlightSpace,
             };

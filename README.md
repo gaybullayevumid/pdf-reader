@@ -36,19 +36,24 @@
 
 - **Open PDFs your way**: file picker (`Ctrl+O`), drag and drop, double-click, or *Open with → PDF Reader*.
 - **Continuous reading**: pages are rendered only when needed, so documents with thousands of pages open quickly.
-- **Zoom**: `Ctrl` + mouse wheel, `Ctrl` + `+` / `-`, `Ctrl+0` (fit width), "Fit page", and 50–300% presets (up to 500%).
+- **Tabs**: every PDF opens in a tab in the title bar; the pinned Home tab opens the library.
+- **Zoom**: `Ctrl` + mouse wheel (zooms around the pointer), `Ctrl` + `+` / `-`, a zoom box with 50–400%, *Fit width* and *Fit page*.
 - **Page navigation**: type a page number; `Home` / `End` / `PageUp` / `PageDown` / arrow keys / `Space` all work.
+- **View modes**: single page, continuous, or two pages side by side; rotate pages with `Ctrl+R`.
+- **Find in document** (`Ctrl+F`) with a match counter and the matches highlighted on the pages.
+- **Side pane** (`Ctrl+B`): page thumbnails, the PDF's table of contents, and your notes.
+- **Bookmarks and highlights**: bookmark a page with `Ctrl+D`, select text and press `Ctrl+H` to highlight it.
+- **Night mode**: inverts page colors for reading in the dark.
+- **Print** (`Ctrl+P`) and **Share** with the Windows dialogs.
 - **Password-protected PDFs**: you are asked for the password when opening.
-- **Library**: *Recent*, *All PDFs* and *Favorites*; star a document to keep it handy.
-- **Remembers where you stopped**: a document reopens on the last page you read.
+- **Library**: *Home* (continue reading, recent files), *Recent*, *Favorites*, *Bookmarks & notes* and *All PDFs*; search it with `Ctrl+K`.
+- **Remembers where you stopped**: a document reopens on its last page, with the same zoom, view mode and rotation.
 - **Three languages**: English, Uzbek (O‘zbekcha) and Russian (Русский). Switch in Settings and the whole app updates instantly, with no restart.
 - **Remembers your window**: size, position, maximized and full screen state are restored on the next start, even after a crash.
 - **Full screen**: `F11` (or the toolbar / Settings); `Esc` leaves full screen.
-- **Light and dark themes** (in Settings).
+- **Dark and light themes** (dark by default; change it in Settings).
 - **Updates**: the app checks GitHub Releases for a newer version and can download and install it for you (Settings → About).
 - **Private by design**: documents are processed locally and nothing is uploaded.
-
-Not available yet: text search and printing.
 
 ## Linux
 
@@ -78,12 +83,21 @@ Open **Settings** from the sidebar. Changes apply immediately and are saved auto
 | Keys | Action |
 | --- | --- |
 | `Ctrl+O` | Open a PDF |
+| `Ctrl+K` | Search your PDFs |
+| `Ctrl+W` / `Ctrl+Tab` | Close tab / next tab |
 | `F11` | Toggle full screen |
-| `Esc` | Leave full screen |
+| `Esc` | Leave full screen, close Find |
 | `Ctrl` + mouse wheel, `Ctrl` + `+` / `-` | Zoom in / out |
-| `Ctrl+0` | Fit width |
+| `Ctrl+0` / `Ctrl+1` | 100% / Fit width |
+| `Ctrl+Up` / `Ctrl+Down` | Previous / next page |
 | `Home` / `End` | First / last page |
-| `PageUp` / `PageDown` / `Space` | Scroll one screen |
+| `PageUp` / `PageDown` / `Space` | Scroll one screen (turn the page in single page mode) |
+| `Ctrl+F`, `Enter` / `Shift+Enter` | Find, next / previous match |
+| `Ctrl+B` | Show or hide the side pane |
+| `Ctrl+D` | Bookmark the page |
+| `Ctrl+H` | Highlight the selected text |
+| `Ctrl+R` | Rotate pages |
+| `Ctrl+P` | Print |
 
 ## Installation
 

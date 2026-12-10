@@ -3,6 +3,31 @@
 All notable changes to PDF Reader are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-10
+
+### Changed
+- **New reading view.** A Windows 11 style command bar: side pane, file name and favorite star on the left; page
+  stepping, page number, zoom box (50–400%, Fit width, Fit page) in the middle; Find, Highlight, Bookmark, Rotate,
+  Print, Share and Full screen on the right. On narrow windows these move into the "More" menu.
+- **Tabs in the title bar.** Open documents are tabs next to a pinned Home tab, which opens the library.
+- **Library redesign.** Left navigation (Home, Recent, Favorites, Bookmarks & notes, All PDFs, Settings), a
+  search box (Ctrl+K) and Open PDF on every page, a "Continue reading" card, recent files as a grid of covers, and a
+  drop zone for PDFs.
+- **Shortcuts.** Ctrl+0 is now 100% and Ctrl+1 fits the width; search the library with Ctrl+K.
+- **Dark theme by default** for new installs; Light still works.
+
+### Added
+- **Find in document** (Ctrl+F): match counter, Enter / Shift+Enter (or F3) between matches, matches highlighted
+  on the pages.
+- **Side pane** (Ctrl+B) with Pages (thumbnails), Contents (the PDF's outline) and Notes (bookmarks and
+  highlights).
+- **Bookmarks** (Ctrl+D) and **highlights** (select text, then Ctrl+H), saved on this PC.
+- **View modes** in the new status bar: single page, continuous and two pages side by side.
+- **Night mode**: page colors are inverted for reading in the dark.
+- **Rotate** (Ctrl+R), **Print** (Ctrl+P), **Share**, Show in folder and Copy file path.
+- Status bar with the page number and reading progress.
+- A document reopens with its last page, zoom, view mode and rotation.
+
 ## [1.9.1] - 2026-12-10
 
 ### Fixed

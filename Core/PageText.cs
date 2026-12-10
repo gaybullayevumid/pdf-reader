@@ -163,6 +163,48 @@ public sealed class PageText
         return text.ToString();
     }
 
+    /// <summary>
+    /// Every occurrence of <paramref name="query"/> as glyph ranges [start, end), ignoring case. Line and word breaks
+    /// both count as one space, so a phrase that wraps onto the next line is still found.
+    /// </summary>
+    public IReadOnlyList<(int Start, int End)> FindAll(string query)
+    {
+        var needle = string.Join(' ', query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (needle.Length == 0 || Count == 0) return [];
+
+        var text = new System.Text.StringBuilder();
+        var owner = new List<int>(); // glyph of each character; -1 for an inserted break
+        for (var i = 0; i < _glyphs.Length; i++)
+        {
+            if (i > 0 && _separators[i].Length > 0)
+            {
+                text.Append(' ');
+                owner.Add(-1);
+            }
+            foreach (var c in _glyphs[i].Text)
+            {
+                text.Append(char.IsWhiteSpace(c) ? ' ' : c);
+                owner.Add(i);
+            }
+        }
+
+        var haystack = text.ToString();
+        var matches = new List<(int, int)>();
+        var from = 0;
+        while (from <= haystack.Length - needle.Length)
+        {
+            var at = haystack.IndexOf(needle, from, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) break;
+            var first = at;
+            while (first < at + needle.Length && owner[first] < 0) first++;
+            var last = at + needle.Length - 1;
+            while (last > first && owner[last] < 0) last--;
+            if (owner[first] >= 0 && owner[last] >= 0) matches.Add((owner[first], owner[last] + 1));
+            from = at + Math.Max(1, needle.Length);
+        }
+        return matches;
+    }
+
     private Line NearestLine(double x, double y)
     {
         // Prefer lines at this height (several when there are columns), then the vertically closest one.
