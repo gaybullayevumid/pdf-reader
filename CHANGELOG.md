@@ -3,6 +3,14 @@
 All notable changes to PDF Reader are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.2] - 2026-12-10
+
+### Fixed
+- **Highlights no longer pile up.** Highlighting text that is partly highlighted already now makes one highlight
+  covering both instead of a second, darker one on top; highlighting text that is fully highlighted removes the
+  highlight. Pressing Ctrl+H (or the button) twice quickly no longer saves the same highlight twice, and a trailing
+  space caught by the selection is left out.
+
 ## [2.0.1] - 2026-12-10
 
 ### Changed

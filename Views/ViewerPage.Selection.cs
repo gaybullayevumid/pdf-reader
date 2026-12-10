@@ -341,7 +341,7 @@ public sealed partial class ViewerPage
         };
         selectAll.Click += (_, _) => SelectAll();
 
-        var removes = HighlightsInSelection().Count > 0; // Highlight toggles off highlights in the selection
+        var removes = IsSelectionHighlighted(); // Highlight then toggles the highlight off
         var highlight = new MenuFlyoutItem
         {
             Text = Loc.Get(removes ? "viewer.removeHighlight" : "viewer.highlight"),

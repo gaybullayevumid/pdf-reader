@@ -162,66 +162,100 @@ public sealed partial class ViewerPage
 
     private void OnHighlight(object sender, RoutedEventArgs e) => _ = HighlightSelectionAsync();
 
-    /// <summary>Saves the selected text as a highlight, one per page it covers.</summary>
+    private bool _highlighting; // a save is running; a second Ctrl+H or click must not save the same text again
+
+    /// <summary>
+    /// Highlights the selected text, one highlight per page. Highlights never pile up: if the selection is already
+    /// highlighted it removes those highlights (Highlight works as a toggle); otherwise the selection and the
+    /// highlights it touches become one.
+    /// </summary>
     private async Task HighlightSelectionAsync()
     {
-        if (_doc is null) return;
+        if (_doc is null || _highlighting) return;
         if (!HasSelection || _text is not { } text)
         {
             ShowHint("viewer.highlight.hint");
             return;
         }
 
-        // Highlight works as a toggle: a selection that touches saved highlights removes them instead.
-        var touched = HighlightsInSelection();
-        if (touched.Count > 0)
-        {
-            foreach (var highlight in touched) await RemoveHighlightAsync(highlight);
-            _hasSelection = false;
-            RedrawSelection();
-            ShowHint("viewer.highlight.removed", InfoBarSeverity.Success);
-            return;
-        }
-
-        var (from, to) = (SelectionStart.Page, SelectionEnd.Page);
+        _highlighting = true;
+        var removed = false;
         try
         {
-            for (var page = from; page <= to; page++)
-            {
-                if (SelectedRange(page) is not { } range) continue;
-                var pageText = await text.GetAsync(page);
-                var start = Math.Clamp(range.Start, 0, pageText.Count);
-                var end = Math.Clamp(range.End, 0, pageText.Count);
-                var content = pageText.GetText(start, end).Trim();
-                if (end <= start || content.Length == 0) continue;
+            var pieces = new List<SelectionPiece>();
+            for (var page = SelectionStart.Page; page <= SelectionEnd.Page; page++)
+                if (SelectionPieceOf(page, await text.GetAsync(page)) is { } piece) pieces.Add(piece);
+            _hasSelection = false; // the selection is used up now, so a repeated command finds nothing to save
+            RedrawSelection();
+            if (pieces.Count == 0 || text != _text) return;
 
-                var saved = await _annotations.AddHighlightAsync(_path, page, start, end, content.ReplaceLineEndings(" "));
-                if (!_highlights.TryGetValue(page, out var list)) _highlights[page] = list = [];
-                list.Add(saved);
+            if (pieces.All(p => HighlightRules.Covers(p.Touched.Select(h => (h.Start, h.End)), p.Range)))
+            {
+                foreach (var highlight in pieces.SelectMany(p => p.Touched)) await RemoveHighlightAsync(highlight);
+                removed = true;
+            }
+            else
+            {
+                foreach (var piece in pieces)
+                {
+                    var (start, end) = HighlightRules.Merge(piece.Touched.Select(h => (h.Start, h.End)), piece.Range);
+                    var content = piece.Text.GetText(start, end).Trim().ReplaceLineEndings(" ");
+                    foreach (var old in piece.Touched) await RemoveHighlightAsync(old);
+                    var saved = await _annotations.AddHighlightAsync(_path, piece.Page, start, end, content);
+                    if (!_highlights.TryGetValue(piece.Page, out var list)) _highlights[piece.Page] = list = [];
+                    list.Add(saved);
+                    DrawHighlights(piece.Page);
+                }
             }
             App.Services.GetRequiredService<IDocumentOpener>().NotifyLibraryChanged();
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to save a highlight");
+            _logger.LogError(ex, "Failed to change a highlight");
+        }
+        finally
+        {
+            _highlighting = false;
         }
 
-        _hasSelection = false;
-        RedrawSelection();
         RefreshNotes();
+        if (removed) ShowHint("viewer.highlight.removed", InfoBarSeverity.Success);
     }
 
-    /// <summary>Saved highlights that share at least one character with the selection.</summary>
-    private List<Highlight> HighlightsInSelection()
+    private sealed record SelectionPiece(int Page, PageText Text, (int Start, int End) Range, List<Highlight> Touched);
+
+    /// <summary>
+    /// The selected glyphs of a page without blank glyphs at either end (a drag often catches a trailing space),
+    /// and the saved highlights they touch; null when nothing but blanks is selected there.
+    /// </summary>
+    private SelectionPiece? SelectionPieceOf(int page, PageText pageText)
     {
-        var result = new List<Highlight>();
-        if (!HasSelection) return result;
+        if (SelectedRange(page) is not { } range) return null;
+        var start = Math.Clamp(range.Start, 0, pageText.Count);
+        var end = Math.Clamp(range.End, 0, pageText.Count);
+        while (start < end && string.IsNullOrWhiteSpace(pageText.GetText(start, start + 1))) start++;
+        while (end > start && string.IsNullOrWhiteSpace(pageText.GetText(end - 1, end))) end--;
+        if (end <= start) return null;
+
+        var touched = _highlights.TryGetValue(page, out var list)
+            ? list.Where(h => HighlightRules.Overlaps((h.Start, h.End), (start, end))).ToList()
+            : [];
+        return new SelectionPiece(page, pageText, (start, end), touched);
+    }
+
+    /// <summary>True when everything selected is already highlighted (pages whose text is not loaded count as not).</summary>
+    private bool IsSelectionHighlighted()
+    {
+        if (!HasSelection || _text is not { } text) return false;
+        var any = false;
         for (var page = SelectionStart.Page; page <= SelectionEnd.Page; page++)
         {
-            if (SelectedRange(page) is not { } range || !_highlights.TryGetValue(page, out var list)) continue;
-            result.AddRange(list.Where(h => h.Start < range.End && range.Start < h.End));
+            if (text.TryGet(page) is not { } pageText) return false;
+            if (SelectionPieceOf(page, pageText) is not { } piece) continue;
+            if (!HighlightRules.Covers(piece.Touched.Select(h => (h.Start, h.End)), piece.Range)) return false;
+            any = true;
         }
-        return result;
+        return any;
     }
 
     /// <summary>The saved highlight under a point, if any.</summary>
