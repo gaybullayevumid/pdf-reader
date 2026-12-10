@@ -167,11 +167,30 @@ public sealed partial class MainWindow : Window
         if (_windowState.IsFullScreen) return;
 
         // Back from full screen Windows draws its own caption frame again, seen as a light strip across the top.
-        // Extending the content into the title bar once more puts the app's title bar back in its place.
+        // Right after the presenter switch the window has not settled yet, so this waits until it has: then the
+        // content is extended into the title bar once more and Windows is made to recalculate the frame.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, RepairFrame);
+    }
+
+    private void RepairFrame()
+    {
+        if (_windowState.IsFullScreen) return;
+
         ExtendsContentIntoTitleBar = false;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
+
+    private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004,
+        SWP_NOACTIVATE = 0x0010, SWP_FRAMECHANGED = 0x0020, SWP_NOOWNERZORDER = 0x0200;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 
     private Views.ViewerPage? _immersiveViewer;
 

@@ -3,6 +3,12 @@
 All notable changes to PDF Reader are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.9.1] - 2026-12-10
+
+### Fixed
+- **Light strip after full screen, again.** The strip across the top of the window could still appear after leaving
+  full screen. The title bar is now put back once the window has settled, and Windows redraws the frame.
+
 ## [1.9.0] - 2026-12-09
 
 ### Changed
