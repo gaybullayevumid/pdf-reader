@@ -42,15 +42,17 @@
 - **View modes**: single page, continuous, or two pages side by side; rotate pages with `Ctrl+R`.
 - **Find in document** (`Ctrl+F`) with a match counter and the matches highlighted on the pages.
 - **Side pane** (`Ctrl+B`): page thumbnails, the PDF's table of contents, and your notes.
-- **Bookmarks and highlights**: bookmark a page with `Ctrl+D`, select text and press `Ctrl+H` to highlight it.
+- **Bookmarks and highlights**: bookmark a page with `Ctrl+D`; select text and press `Ctrl+H` (or **Highlight**) to
+  highlight it. To remove a highlight, select it and press `Ctrl+H` again, right-click it → *Remove highlight*, or
+  delete it under **Notes** in the side pane. Everything is saved on this PC.
 - **Night mode**: inverts page colors for reading in the dark.
-- **Print** (`Ctrl+P`) and **Share** with the Windows dialogs.
+- **Print** (`Ctrl+P`) and **Share** with the Windows dialogs; *Show in folder* and *Copy file path* in the "…" menu.
 - **Password-protected PDFs**: you are asked for the password when opening.
 - **Library**: *Home* (continue reading, recent files), *Recent*, *Favorites*, *Bookmarks & notes* and *All PDFs*; search it with `Ctrl+K`.
 - **Remembers where you stopped**: a document reopens on its last page, with the same zoom, view mode and rotation.
 - **Three languages**: English, Uzbek (O‘zbekcha) and Russian (Русский). Switch in Settings and the whole app updates instantly, with no restart.
 - **Remembers your window**: size, position, maximized and full screen state are restored on the next start, even after a crash.
-- **Full screen**: `F11` (or the toolbar / Settings); `Esc` leaves full screen.
+- **Full screen**: `F11` (or the toolbar / Settings) shows only the pages; `F11` or `Esc` brings the bars back.
 - **Dark and light themes** (dark by default; change it in Settings).
 - **Updates**: the app checks GitHub Releases for a newer version and can download and install it for you (Settings → About).
 - **Private by design**: documents are processed locally and nothing is uploaded.
@@ -69,11 +71,11 @@ It does not update itself; install the newer `.deb` to upgrade.
 
 ## Settings
 
-Open **Settings** from the sidebar. Changes apply immediately and are saved automatically.
+Open **Settings** from the bottom of the library's left navigation (Home tab). Changes apply immediately and are saved automatically.
 
 | Section | What you can do |
 | --- | --- |
-| **Appearance** | Follow Windows, or force the light or dark theme. |
+| **Appearance** | Dark (default), light, or follow Windows. |
 | **Language** | Choose English, O‘zbekcha or Русский. On first start the app uses your Windows display language if it is one of these, otherwise English. |
 | **Window & Display** | Turn full screen on or off, choose whether the window size, position and full screen state are remembered, and reset the window layout. |
 | **About** | Current version, *Check for updates*, and automatic update checks. |
@@ -95,7 +97,7 @@ Open **Settings** from the sidebar. Changes apply immediately and are saved auto
 | `Ctrl+F`, `Enter` / `Shift+Enter` | Find, next / previous match |
 | `Ctrl+B` | Show or hide the side pane |
 | `Ctrl+D` | Bookmark the page |
-| `Ctrl+H` | Highlight the selected text |
+| `Ctrl+H` | Highlight the selected text, or remove its highlight |
 | `Ctrl+R` | Rotate pages |
 | `Ctrl+P` | Print |
 
@@ -119,7 +121,7 @@ You will need:
 
 - Windows 10/11
 - [.NET 10 SDK](https://dotnet.microsoft.com/download)
-- *(for the installer)* [Inno Setup 6](https://jrsoftware.org/isdl.php)
+- *(for the installer)* [Inno Setup 6 or 7](https://jrsoftware.org/isdl.php)
 
 ```powershell
 # build
@@ -140,7 +142,7 @@ dotnet test tests\PdfReader.Tests
 
 The tests cover the UI-independent logic: language selection, the translation files (every key present in all
 three languages, matching placeholders, no unused or missing keys), window placement and settings persistence,
-and update-release parsing.
+update-release parsing, page layout for the view modes, and text selection and search.
 
 ### Adding or changing text
 
@@ -156,12 +158,15 @@ To create the installer and the portable package, see [docs/PACKAGING.md](docs/P
 .
 ├── PdfReader.csproj        # project (unpackaged, self-contained WinUI 3)
 ├── App.xaml(.cs)           # entry point, DI container, launch arguments
-├── MainWindow.xaml(.cs)    # window, sidebar, drag and drop
-├── Views/                  # HomePage, LibraryPage, SettingsPage, ViewerPage (the PDF viewer)
+├── MainWindow.xaml(.cs)    # window: title bar tabs, library navigation, drag and drop
+├── Views/                  # HomePage, LibraryPage, SettingsPage, ViewerPage (the reading view:
+│                           #   .Selection, .PageList = side pane, .Find, .Commands)
 ├── ViewModels/             # MVVM (CommunityToolkit.Mvvm)
-├── Services/               # opening files, navigation, theme, settings, library
-├── Database/               # SQLite (recent files, favorites, last page)
-├── Core/                   # UI-independent logic: settings file, window placement, release parsing
+├── Services/               # opening files, tabs, navigation, theme, settings, library,
+│                           #   bookmarks/highlights (AnnotationService), rendering (PdfRenderService)
+├── Database/               # SQLite (library, reading position and view, bookmarks, highlights)
+├── Core/                   # UI-independent logic: page layout, page text and search, settings file,
+│                           #   window placement, release parsing
 ├── Localization/           # Loc (XAML helper), language list, string catalog, Strings/*.json
 ├── Models/ · Converters/
 ├── Assets/                 # icons
@@ -170,7 +175,8 @@ To create the installer and the portable package, see [docs/PACKAGING.md](docs/P
 └── docs/                   # documentation
 ```
 
-PDF rendering uses Windows' built-in `Windows.Data.Pdf`, so no extra native libraries are required.
+PDF rendering uses Windows' built-in `Windows.Data.Pdf`, so no extra native libraries are required. Text
+selection, search, links and the table of contents come from [PdfPig](https://github.com/UglyToad/PdfPig).
 
 User data (database, `settings.json`, logs) is stored in `%LOCALAPPDATA%\PdfReader`.
 

@@ -341,9 +341,10 @@ public sealed partial class ViewerPage
         };
         selectAll.Click += (_, _) => SelectAll();
 
+        var removes = HighlightsInSelection().Count > 0; // Highlight toggles off highlights in the selection
         var highlight = new MenuFlyoutItem
         {
-            Text = Loc.Get("viewer.highlight"),
+            Text = Loc.Get(removes ? "viewer.removeHighlight" : "viewer.highlight"),
             Icon = new FontIcon { Glyph = "\uE7E6" },
             IsEnabled = HasSelection,
             KeyboardAcceleratorTextOverride = "Ctrl+H",
@@ -351,7 +352,7 @@ public sealed partial class ViewerPage
         highlight.Click += (_, _) => _ = HighlightSelectionAsync();
 
         var menu = new MenuFlyout { Items = { copy, selectAll, highlight } };
-        if (HighlightAt(e.GetPosition(Scroller)) is { } existing)
+        if (!removes && HighlightAt(e.GetPosition(Scroller)) is { } existing)
         {
             var remove = new MenuFlyoutItem { Text = Loc.Get("viewer.removeHighlight"), Icon = new FontIcon { Glyph = "\uE74D" } };
             remove.Click += (_, _) => _ = RemoveHighlightAsync(existing);

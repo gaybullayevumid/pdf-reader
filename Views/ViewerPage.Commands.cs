@@ -172,6 +172,17 @@ public sealed partial class ViewerPage
             return;
         }
 
+        // Highlight works as a toggle: a selection that touches saved highlights removes them instead.
+        var touched = HighlightsInSelection();
+        if (touched.Count > 0)
+        {
+            foreach (var highlight in touched) await RemoveHighlightAsync(highlight);
+            _hasSelection = false;
+            RedrawSelection();
+            ShowHint("viewer.highlight.removed", InfoBarSeverity.Success);
+            return;
+        }
+
         var (from, to) = (SelectionStart.Page, SelectionEnd.Page);
         try
         {
@@ -198,6 +209,19 @@ public sealed partial class ViewerPage
         _hasSelection = false;
         RedrawSelection();
         RefreshNotes();
+    }
+
+    /// <summary>Saved highlights that share at least one character with the selection.</summary>
+    private List<Highlight> HighlightsInSelection()
+    {
+        var result = new List<Highlight>();
+        if (!HasSelection) return result;
+        for (var page = SelectionStart.Page; page <= SelectionEnd.Page; page++)
+        {
+            if (SelectedRange(page) is not { } range || !_highlights.TryGetValue(page, out var list)) continue;
+            result.AddRange(list.Where(h => h.Start < range.End && range.Start < h.End));
+        }
+        return result;
     }
 
     /// <summary>The saved highlight under a point, if any.</summary>
