@@ -72,6 +72,20 @@ def _fold(text):
     return "".join(out)
 
 
+def find_in(text, query):
+    """Every occurrence of the query as [start, end); see PageText.find_all."""
+    needle = " ".join(_fold(query).split())
+    if not needle:
+        return []
+    hay, out, at = _fold(text), [], 0
+    while True:
+        at = hay.find(needle, at)
+        if at < 0:
+            return out
+        out.append((at, at + len(needle)))
+        at += len(needle)
+
+
 class PageText:
     """The text of one page with a box (x1, y1, x2, y2) per character. Carets are character boundaries."""
 
@@ -148,16 +162,7 @@ class PageText:
 
     def find_all(self, query):
         """Every occurrence as [start, end), ignoring case; a phrase may wrap onto the next line."""
-        needle = " ".join(_fold(query).split())
-        if not needle:
-            return []
-        hay, out, at = _fold(self.text), [], 0
-        while True:
-            at = hay.find(needle, at)
-            if at < 0:
-                return out
-            out.append((at, at + len(needle)))
-            at += len(needle)
+        return find_in(self.text, query)
 
 
 # ---- highlights ---------------------------------------------------------------------------------

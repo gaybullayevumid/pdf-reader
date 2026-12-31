@@ -47,12 +47,12 @@ Version: $VERSION
 Section: graphics
 Priority: optional
 Architecture: all
-Depends: python3 (>= 3.8), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-poppler-0.18, shared-mime-info
+Depends: python3 (>= 3.8), python3-gi, python3-gi-cairo, gir1.2-gtk-4.0 (>= 4.14), gir1.2-adw-1 (>= 1.5), gir1.2-poppler-0.18, shared-mime-info
 Recommends: adwaita-icon-theme
 Installed-Size: $SIZE
 Maintainer: gaybullayevumid <umidgaybullayev955@gmail.com>
 Homepage: https://github.com/gaybullayevumid/pdf-reader
-Description: Fast, simple PDF reader (GTK)
+Description: Fast, simple PDF reader for GNOME
  Tabs, find in document, bookmarks and highlights, thumbnails and table of
  contents, single / continuous / two page view, night mode, printing,
  password-protected documents and a library with recent files and favorites.

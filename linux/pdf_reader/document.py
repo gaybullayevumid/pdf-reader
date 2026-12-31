@@ -1,215 +1,187 @@
-"""One open document: toolbar, find bar, side pane, page view and status bar."""
+"""One open document: header buttons, find bar, side pane, page view and the bar with page, zoom and view controls."""
 
 import os
 
 import gi
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import core  # noqa: E402
 from .i18n import tr  # noqa: E402
 from .sidepane import SidePane  # noqa: E402
-from .store import cover_path  # noqa: E402
+from .store import COVER_SIZE, cover_path  # noqa: E402
 from .viewer import PdfView, render_page  # noqa: E402
-from .widgets import ELLIPSIZE_END, Translated, image, label  # noqa: E402
+from .widgets import Translated, add_action, label, menu_of, row_of  # noqa: E402
 
 ZOOMS = (50, 75, 100, 125, 150, 200, 300, 400)
 SAFE_LINKS = ("http://", "https://", "mailto:")
 
 
 class DocumentView(Gtk.Box, Translated):
+    """The window puts header_start, header_end and title_widget into its header bar while the tab is selected."""
+
     def __init__(self, window, doc, path, item, protected=False):
         Gtk.Box.__init__(self, orientation=Gtk.Orientation.VERTICAL)
         Translated.__init__(self)
         self.window, self.doc, self.path = window, doc, path
         self.settings, self.library, self.annotations = window.settings, window.library, window.annotations
-        self._save_id = self._search_id = self._hint_id = 0
+        self._save_id = self._search_id = self._cover_id = 0
         self._query = ""
         self._found = []  # matches in document order
-        self._syncing = False
+        self._under = None  # the highlight under the context menu
 
         self.view = PdfView(doc, lambda page: self.annotations.highlights(self.path, page))
         self.view.restore(item.get("page", 0), item.get("zoom"), item.get("fit", "width"),
                           item.get("mode", core.CONTINUOUS), item.get("rotation", 0))
-        self.toolbar = self._build_toolbar()
-        self.find_bar = self._build_find()
+        self._add_actions()
+        self._build_header()
         self.pane = SidePane(self)
-        self.status = self._build_status()
+        self.split = Adw.OverlaySplitView(sidebar=self.pane, content=self.view.scroller, vexpand=True,
+                                          min_sidebar_width=230, max_sidebar_width=300, enable_show_gesture=False,
+                                          enable_hide_gesture=False)
+        self.toasts = Adw.ToastOverlay(child=self.split)  # above the bottom bar, so no button is covered
+        self.frame = Adw.ToolbarView(content=self.toasts, bottom_bar_style=Adw.ToolbarStyle.RAISED)
+        self.frame.add_top_bar(self._build_find())
+        self.frame.add_bottom_bar(self._build_bottom())
+        self.append(self.frame)
 
-        overlay = Gtk.Overlay()
-        overlay.add(self.view)
-        self.hint = Gtk.Revealer(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=24,
-                                 transition_type=Gtk.RevealerTransitionType.CROSSFADE)
-        self.hint_label = label(css="hint", wrap=True, max_width_chars=60)
-        self.hint.add(self.hint_label)
-        overlay.add_overlay(self.hint)
-        overlay.set_overlay_pass_through(self.hint, True)
-
-        self.paned = Gtk.Paned()
-        self.paned.pack1(self.pane, False, False)
-        self.paned.pack2(overlay, True, False)
-        for child, grow in ((self.toolbar, False), (self.find_bar, False), (self.paned, True), (self.status, False)):
-            self.pack_start(child, grow, True, 0)
-        self.show_all()
-        self.find_bar.hide()
-
-        self.view.connect("page-changed", lambda *_: self._sync())
-        self.view.connect("view-changed", lambda *_: self._sync())
+        self.view.connect("changed", lambda *_: self.sync())
         self.view.connect("link-activated", self._on_link)
         self.view.connect("context-menu", self._on_context_menu)
         self.pane.stack.set_visible_child_name(
             self.settings["side_tab"] if self.settings["side_tab"] in SidePane.TABS else "pages")
         self.pane.stack.connect("notify::visible-child-name", self._on_side_tab)
-        self.connect("destroy", self._on_destroy)
+        self.split.connect("notify::show-sidebar", self._on_sidebar)
         self.apply_settings()
-        self._sync()
         if not protected:  # the picture of a protected document is not left on the disk
-            GLib.idle_add(self._save_cover)
+            self._cover_id = GLib.idle_add(self._save_cover, priority=GLib.PRIORITY_LOW)
 
     # ---- UI -------------------------------------------------------------------------------------
 
-    def _build_toolbar(self):
-        bar = Gtk.Box(spacing=2, margin=4)
+    def _add_actions(self):
         v = self.view
+        self.actions = Gio.SimpleActionGroup()
+        boolean = GLib.Variant("b", False)
 
-        def group(*widgets, end=False):
-            box = Gtk.Box(spacing=2)
-            for w in widgets:
-                box.pack_start(w, False, False, 0)
-            bar.pack_end(box, False, False, 0) if end else bar.pack_start(box, False, False, 0)
-            return box
+        def add(name, handler, **kw):
+            return add_action(self.actions, name, handler, **kw)
+        self.pane_action = add("pane", self.toggle_pane, state=boolean)
+        self.favorite_action = add("favorite", self.toggle_favorite, state=boolean)
+        self.bookmark_action = add("bookmark", self.toggle_bookmark, state=boolean)
+        self.night_action = add("night", self.toggle_night, state=boolean)
+        self.mode_action = add("mode", v.set_mode, state=GLib.Variant("s", v.mode), param=True)
+        self.copy_action = add("copy", self.copy)
+        self.highlight_action = add("highlight-selection", self.toggle_highlight)
+        for name, handler in (("find", self.open_find), ("find-next", lambda: self.step_match(1)),
+                              ("find-previous", lambda: self.step_match(-1)), ("find-close", self.close_find),
+                              ("highlight", self.toggle_highlight), ("select-all", v.select_all),
+                              ("remove-highlight", lambda: self.remove_highlight(self._under)),
+                              ("rotate", v.rotate), ("print", self.print_document), ("folder", self.show_in_folder),
+                              ("copy-path", self.copy_path), ("close", lambda: self.window.close_document(self)),
+                              ("next", lambda: v.step_page(1)), ("previous", lambda: v.step_page(-1)),
+                              ("zoom-in", lambda: v.zoom_by(1.2)), ("zoom-out", lambda: v.zoom_by(1 / 1.2))):
+            add(name, handler)
+        add("zoom", lambda z: v.set_fit(z) if z in ("width", "page") else v.set_zoom(int(z) / 100), param=True)
+        self.insert_action_group("view", self.actions)
 
-        self.pane_btn = self.icon_button(("sidebar-show-symbolic", "view-list-symbolic"), "viewer.sidePane.tip",
-                                         self.toggle_pane, toggle=True)
-        self.fav_btn = self.icon_button("non-starred-symbolic", "viewer.favorite", self.toggle_favorite)
-        group(self.pane_btn, self.fav_btn)
-
-        self.page_entry = Gtk.Entry(width_chars=4, max_width_chars=5, xalign=1.0)
-        self.page_entry.connect("activate", self._on_page_entry)
-        self.page_entry.connect("focus-out-event", lambda *_: self._sync() or False)
-        self.t(self.page_entry.set_tooltip_text, "viewer.gotoPage")
-        self.page_total = label(margin_start=4, margin_end=4)
-        self.zoom_btn = Gtk.MenuButton(relief=Gtk.ReliefStyle.NONE)
-        self.zoom_label = label(width_chars=5, xalign=0.5)
-        self.zoom_btn.add(self.zoom_label)
-        self.t(self.zoom_btn.set_tooltip_text, "viewer.zoom")
-        self.zoom_btn.set_popup(self._zoom_menu())
-        center = Gtk.Box(spacing=2)
-        for w in (self.icon_button("go-up-symbolic", "viewer.previous.tip", lambda: v.step_page(-1)),
-                  self.icon_button("go-down-symbolic", "viewer.next.tip", lambda: v.step_page(1)),
-                  self.page_entry, self.page_total,
-                  self.icon_button("zoom-out-symbolic", "viewer.zoomOut", lambda: v.zoom_by(1 / 1.2)),
-                  self.zoom_btn,
-                  self.icon_button("zoom-in-symbolic", "viewer.zoomIn", lambda: v.zoom_by(1.2))):
-            center.pack_start(w, False, False, 0)
-        bar.set_center_widget(center)
-
-        self.mark_btn = self.icon_button("user-bookmarks-symbolic", "viewer.bookmark.tip", self.toggle_bookmark)
-        more = Gtk.MenuButton(relief=Gtk.ReliefStyle.NONE)
-        more.set_image(image("view-more-symbolic"))
-        more.set_popup(self._more_menu())
-        group(self.icon_button("edit-find-symbolic", "viewer.find.tip", self.open_find),
-              self.icon_button(("document-edit-symbolic", "edit-symbolic", "accessories-text-editor-symbolic"),
-                               "viewer.highlight.tip", self.toggle_highlight),
-              self.mark_btn,
-              self.icon_button("object-rotate-right-symbolic", "viewer.rotate.tip", v.rotate),
-              more, end=True)
-        return bar
-
-    def _menu(self, entries):
-        """A menu from (key or text, handler) pairs; None is a separator."""
-        menu = Gtk.Menu()
-        for entry in entries:
-            if entry is None:
-                menu.append(Gtk.SeparatorMenuItem())
-                continue
-            text, handler = entry
-            item = Gtk.MenuItem(label=text)
-            if "." in text:
-                self.t(item.set_label, text)
-            item.connect("activate", lambda _i, h=handler: h())
-            menu.append(item)
-        menu.show_all()
-        return menu
-
-    def _zoom_menu(self):
-        v = self.view
-        return self._menu([("viewer.fitWidth", lambda: v.set_fit("width")), ("viewer.fitPage", lambda: v.set_fit("page")),
-                           None] + [(f"{z}%", lambda z=z: v.set_zoom(z / 100)) for z in ZOOMS])
-
-    def _more_menu(self):
-        return self._menu([("viewer.print", self.print_document), None,
-                           ("viewer.openLocation", self.show_in_folder), ("viewer.copyPath", self.copy_path), None,
-                           ("toolbar.fullscreen", self.window.toggle_fullscreen),
-                           ("viewer.closeDocument", lambda: self.window.close_document(self))])
+    def _build_header(self):
+        self.title_widget = Adw.WindowTitle(title=os.path.basename(self.path))
+        self.favorite_btn = self.icon_button("non-starred-symbolic", "viewer.favorite", "view.favorite", toggle=True)
+        self.bookmark_btn = self.icon_button("user-bookmarks-symbolic", "viewer.bookmark.tip", "view.bookmark", toggle=True)
+        self.header_start = row_of(
+            self.icon_button("sidebar-show-symbolic", "viewer.sidePane.tip", "view.pane", toggle=True),
+            self.icon_button("document-open-symbolic", "toolbar.open.tip", "win.open"), self.favorite_btn, spacing=4)
+        menu = Gtk.MenuButton(icon_name="open-menu-symbolic", primary=True)
+        menu.add_css_class("flat")
+        self._fill_menu = lambda: menu.set_menu_model(menu_of(
+            [(tr("viewer.print"), "view.print", None), (tr("viewer.rotate"), "view.rotate", None)],
+            [(tr("viewer.openLocation"), "view.folder", None), (tr("viewer.copyPath"), "view.copy-path", None)],
+            [(tr("toolbar.fullscreen"), "win.fullscreen", None), (tr("nav.settings"), "win.settings", None)],
+            [(tr("viewer.closeDocument"), "view.close", None)]))
+        self._fill_menu()
+        self.header_end = row_of(
+            self.icon_button("edit-find-symbolic", "viewer.find.tip", "view.find"),
+            self.icon_button("document-edit-symbolic", "viewer.highlight.tip", "view.highlight"),
+            self.bookmark_btn, menu, spacing=4)
+        for box in (self.header_start, self.header_end):  # they live outside this widget
+            box.insert_action_group("view", self.actions)
 
     def _build_find(self):
-        bar = Gtk.Box(spacing=4, margin=6, halign=Gtk.Align.END)
-        self.find_entry = Gtk.SearchEntry(width_chars=28)
+        self.find_entry = Gtk.SearchEntry(width_chars=28, hexpand=True)
         self.t(self.find_entry.set_placeholder_text, "find.placeholder")
-        self.find_entry.connect("search-changed", lambda *_: self._search())
-        self.find_entry.connect("key-press-event", self._on_find_key)
-        self.find_count = label(css="dim", width_chars=10, xalign=0.5)
-        for w in (self.find_entry, self.find_count,
-                  self.icon_button("go-up-symbolic", "find.previous", lambda: self.step_match(-1)),
-                  self.icon_button("go-down-symbolic", "find.next", lambda: self.step_match(1)),
-                  self.icon_button("window-close-symbolic", "find.close", self.close_find)):
-            bar.pack_start(w, False, False, 0)
-        return bar
+        self.find_entry.connect("search-changed", self._on_find_text)
+        self.find_entry.connect("stop-search", lambda *_: self.close_find())
+        self.find_count = label("", "dim-label", "numeric", width_chars=10, xalign=0.5)
+        self.find_bar = Gtk.SearchBar(child=row_of(
+            self.find_entry, self.find_count,
+            self.icon_button("go-up-symbolic", "find.previous", "view.find-previous"),
+            self.icon_button("go-down-symbolic", "find.next", "view.find-next"),
+            self.icon_button("window-close-symbolic", "find.close", "view.find-close"), spacing=6))
+        return self.find_bar
 
-    def _build_status(self):
-        bar = Gtk.Box(spacing=8, margin_start=10, margin_end=6)
-        self.status_page = label(css="dim")
-        self.progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
-        self.progress.set_size_request(120, -1)
-        self.t(self.progress.set_tooltip_text, "status.progress")
-        bar.pack_start(self.status_page, False, False, 0)
-        bar.pack_start(self.progress, False, False, 0)
-        self.night_btn = self.icon_button("weather-clear-night-symbolic", "status.night.tip", self._on_night, toggle=True)
-        bar.pack_end(self.night_btn, False, False, 0)
-        self.mode_btns = {}
-        icons = {core.SINGLE: ("view-paged-symbolic", "x-office-document-symbolic"),
-                 core.CONTINUOUS: ("view-continuous-symbolic", "view-list-symbolic"),
-                 core.TWO: ("view-dual-symbolic", "view-grid-symbolic")}
-        for mode in reversed(core.MODES):
-            b = self.icon_button(icons[mode], f"status.{mode}", lambda m=mode: self._on_mode(m), toggle=True)
-            self.mode_btns[mode] = b
-            bar.pack_end(b, False, False, 0)
-        return bar
+    def _build_bottom(self):
+        self.page_entry = Gtk.Entry(max_width_chars=5, width_chars=4, xalign=1.0, input_purpose=Gtk.InputPurpose.DIGITS)
+        self.page_entry.connect("activate", self._on_page_entry)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda *_: self.sync())
+        self.page_entry.add_controller(focus)
+        self.t(self.page_entry.set_tooltip_text, "viewer.gotoPage")
+        self.page_total = label("", "numeric", margin_start=2, margin_end=4)
+        pages = row_of(self.icon_button("go-up-symbolic", "viewer.previous.tip", "view.previous"),
+                       self.icon_button("go-down-symbolic", "viewer.next.tip", "view.next"),
+                       self.page_entry, self.page_total, spacing=4)
+
+        self.zoom_btn = Gtk.MenuButton(direction=Gtk.ArrowType.UP)
+        self.zoom_btn.add_css_class("flat")
+        self.zoom_label = label("", "numeric", width_chars=5, xalign=0.5)
+        self.zoom_btn.set_child(self.zoom_label)
+        self.t(self.zoom_btn.set_tooltip_text, "viewer.zoom")
+        self._fill_zoom = lambda: self.zoom_btn.set_menu_model(menu_of(
+            [(tr("viewer.fitWidth"), "view.zoom", "width"), (tr("viewer.fitPage"), "view.zoom", "page")],
+            [(f"{z}%", "view.zoom", str(z)) for z in ZOOMS]))
+        self._fill_zoom()
+        zoom = row_of(self.icon_button("zoom-out-symbolic", "viewer.zoomOut", "view.zoom-out"), self.zoom_btn,
+                      self.icon_button("zoom-in-symbolic", "viewer.zoomIn", "view.zoom-in"), spacing=4)
+
+        icons = {core.SINGLE: "view-paged-symbolic", core.CONTINUOUS: "view-continuous-symbolic",
+                 core.TWO: "view-dual-symbolic"}
+        modes = row_of(*(self.icon_button((icons[m], "x-office-document-symbolic"), f"status.{m}", "view.mode", m, toggle=True)
+                         for m in core.MODES),
+                       self.icon_button("weather-clear-night-symbolic", "status.night.tip", "view.night", toggle=True),
+                       spacing=4)
+        return Gtk.CenterBox(start_widget=pages, center_widget=zoom, end_widget=modes, css_classes=["toolbar"])
 
     def retranslate(self):
         self.retranslate_texts()
+        self._fill_menu()
+        self._fill_zoom()
         self.pane.retranslate()
-        self._sync()
+        self.sync()
         self._update_count()
 
     # ---- state ----------------------------------------------------------------------------------
 
-    def _sync(self):
+    def sync(self):
         """Brings every control in line with the view and schedules saving the reading position."""
         v = self.view
-        self._syncing = True
         page, total = v.current + 1, v.page_count
         self.page_entry.set_text(str(page))
         self.page_total.set_text(f"/ {total}")
         self.zoom_label.set_text(f"{round(v.zoom * 100)}%")
-        self.status_page.set_text(tr("doc.progress", page, total, page * 100 // total))
-        self.progress.set_fraction(page / total)
-        for mode, button in self.mode_btns.items():
-            button.set_active(mode == v.mode)
-        self.night_btn.set_active(self.settings["night"])
-        self.pane_btn.set_active(self.settings["side_pane"])
+        self.title_widget.set_subtitle(tr("doc.progress", page, total, page * 100 // total))
+        self.mode_action.set_state(GLib.Variant("s", v.mode))
+        self.night_action.set_state(GLib.Variant("b", bool(self.settings["night"])))
+        self.pane_action.set_state(GLib.Variant("b", self.split.get_show_sidebar()))
         favorite = bool((self.library.get(self.path) or {}).get("favorite"))
-        self.fav_btn.set_image(image("starred-symbolic" if favorite else "non-starred-symbolic"))
-        self.fav_btn.set_tooltip_text(tr("viewer.unfavorite" if favorite else "viewer.favorite"))
+        self.favorite_action.set_state(GLib.Variant("b", favorite))
+        self.favorite_btn.set_icon_name("starred-symbolic" if favorite else "non-starred-symbolic")
+        self.favorite_btn.set_tooltip_text(tr("viewer.unfavorite" if favorite else "viewer.favorite"))
         marked = v.current in self.annotations.bookmarks(self.path)
-        self.mark_btn.set_tooltip_text(tr("viewer.removeBookmark.tip" if marked else "viewer.bookmark.tip"))
-        style = self.mark_btn.get_style_context()
-        style.add_class("marked") if marked else style.remove_class("marked")
+        self.bookmark_action.set_state(GLib.Variant("b", marked))
+        self.bookmark_btn.set_tooltip_text(tr("viewer.removeBookmark.tip" if marked else "viewer.bookmark.tip"))
         self.pane.thumbs.update(v.current, v.rotation, v.night)
-        self._syncing = False
         if not self._save_id:
             self._save_id = GLib.timeout_add(1000, self._save_later)
 
@@ -224,84 +196,80 @@ class DocumentView(Gtk.Box, Translated):
                               fit=v.fit or "", mode=v.mode, rotation=v.rotation)
 
     def _save_cover(self):
+        self._cover_id = 0
         target = cover_path(self.path)
         try:
             if os.path.exists(target) and os.path.getmtime(target) >= os.path.getmtime(self.path):
                 return False
             page = self.doc.get_page(0)
             w, h = page.get_size()
-            k = 192 / max(w, h)
+            k = COVER_SIZE / max(w, h)
             os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
             render_page(page, w * k, h * k).write_to_png(target)
         except Exception:  # only decoration
             pass
         return False
 
-    def _on_destroy(self, *_):
-        for name in ("_save_id", "_search_id", "_hint_id"):
+    def close(self):
+        """Stops all pending work; the tab is about to go away."""
+        for name in ("_save_id", "_search_id", "_cover_id"):
             if getattr(self, name):
                 GLib.source_remove(getattr(self, name))
                 setattr(self, name, 0)
+        self.save()
+        self.pane.close()
+        self.view.close()
 
     def apply_settings(self):
         """Applies what all documents share: night mode, theme, side pane and full screen."""
-        full = self.window.is_full
+        full, narrow = self.window.is_fullscreen(), self.window.narrow
         self.view.set_colors(self.settings["night"], self.window.is_dark())
-        self.pane.set_visible(self.settings["side_pane"] and not full)
-        self.toolbar.set_visible(not full)
-        self.status.set_visible(not full)
-        self._sync()
+        self.split.set_collapsed(narrow)
+        self.split.set_show_sidebar(bool(self.settings["side_pane"]) and not full and not narrow)
+        self.frame.set_reveal_bottom_bars(not full)
+        self.sync()
 
     def show_hint(self, key):
-        self.hint_label.set_text(tr(key))
-        self.hint.set_reveal_child(True)
-        if self._hint_id:
-            GLib.source_remove(self._hint_id)
-        self._hint_id = GLib.timeout_add(3500, self._hide_hint)
-
-    def _hide_hint(self):
-        self._hint_id = 0
-        self.hint.set_reveal_child(False)
-        return False
+        self.window.toast(tr(key))
 
     # ---- commands -------------------------------------------------------------------------------
 
     def toggle_pane(self):
-        if not self._syncing:
-            self.settings["side_pane"] = not self.settings["side_pane"]
+        show = not self.split.get_show_sidebar()
+        if self.window.narrow or self.window.is_fullscreen():
+            self.split.set_show_sidebar(show)  # laid over the pages for a moment, so not remembered
+        else:
+            self.settings["side_pane"] = show
             self.window.apply_settings()
+
+    def _on_sidebar(self, *_):
+        self.pane_action.set_state(GLib.Variant("b", self.split.get_show_sidebar()))
 
     def _on_side_tab(self, stack, _param):
         self.settings["side_tab"] = stack.get_visible_child_name() or "pages"
 
-    def _on_night(self):
-        if not self._syncing:
-            self.settings["night"] = self.night_btn.get_active()
-            self.window.apply_settings()
-
-    def _on_mode(self, mode):
-        if not self._syncing:
-            self.view.set_mode(mode)
-            self._sync()  # a click on the active mode must not switch its button off
+    def toggle_night(self):
+        self.settings["night"] = not self.settings["night"]
+        self.window.apply_settings()
 
     def _on_page_entry(self, entry):
         try:
             self.view.goto_page(int(entry.get_text()) - 1)
         except ValueError:
             pass
-        self._sync()
-        self.view.area.grab_focus()
+        self.sync()
+        self.view.grab_focus()
 
     def toggle_favorite(self):
         self.library.toggle_favorite(self.path)
-        self._sync()
+        self.sync()
 
     def toggle_bookmark(self, page=None):
         added = self.annotations.toggle_bookmark(self.path, self.view.current if page is None else page)
         if added:
             self.show_hint("viewer.bookmarkAdded")
         self.pane.refresh_notes()
-        self._sync()
+        self.sync()
 
     def selection_highlighted(self):
         ranges = self.view.selection()
@@ -325,7 +293,7 @@ class DocumentView(Gtk.Box, Translated):
     def remove_highlight(self, mark):
         self.annotations.unhighlight(self.path, mark["page"], mark["start"], mark["end"])
         self.pane.refresh_notes()
-        self.view.area.queue_draw()
+        self.view.queue_draw()
 
     def show_highlight(self, mark):
         current = self.view.current_match
@@ -337,61 +305,55 @@ class DocumentView(Gtk.Box, Translated):
         if text:
             self._to_clipboard(text)
 
-    @staticmethod
-    def _to_clipboard(text):
-        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        clipboard.set_text(text, -1)
-        clipboard.store()
+    def _to_clipboard(self, text):
+        self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(text))
 
     def copy_path(self):
         self._to_clipboard(self.path)
         self.show_hint("viewer.pathCopied")
 
-    def show_in_folder(self):
-        """Selects the file in the file manager, or opens the folder when that is not supported."""
+    def _finish_launch(self, finish, result):
         try:
-            bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-            bus.call_sync("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
-                          "org.freedesktop.FileManager1", "ShowItems",
-                          GLib.Variant("(ass)", ([GLib.filename_to_uri(self.path, None)], "")),
-                          None, Gio.DBusCallFlags.NONE, 5000, None)
-        except GLib.Error:
-            self._open_uri(GLib.filename_to_uri(os.path.dirname(self.path), None))
-
-    def _open_uri(self, uri):
-        try:
-            Gtk.show_uri_on_window(self.window, uri, Gdk.CURRENT_TIME)
+            finish(result)
         except GLib.Error as e:
-            self.window.message(e.message)
+            if not e.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                self.window.toast(e.message)
+
+    def show_in_folder(self):
+        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(self.path))
+        launcher.open_containing_folder(self.window, None,
+                                        lambda _l, r: self._finish_launch(launcher.open_containing_folder_finish, r))
 
     def _on_link(self, _v, uri):
         if uri and uri.lower().startswith(SAFE_LINKS):  # a document must not start other programs
-            self._open_uri(uri)
+            launcher = Gtk.UriLauncher.new(uri)
+            launcher.launch(self.window, None, lambda _l, r: self._finish_launch(launcher.launch_finish, r))
 
-    def _on_context_menu(self, _v, ev, page, caret):
-        menu = Gtk.Menu(attach_widget=self.view)
-        selected = self.view.has_selection
+    def _on_context_menu(self, view, x, y, page, caret):
+        selected = view.has_selection
         removes = selected and self.selection_highlighted()
-
-        def add(key, handler, enabled=True):
-            item = Gtk.MenuItem(label=tr(key), sensitive=enabled)
-            item.connect("activate", lambda *_: handler())
-            menu.append(item)
-        add("viewer.copy", self.copy, selected)
-        add("viewer.selectAll", self.view.select_all)
-        add("viewer.removeHighlight" if removes else "viewer.highlight", self.toggle_highlight, selected)
-        under = next((h for h in self.annotations.highlights(self.path, page) if h["start"] <= caret <= h["end"]), None)
-        if under and not removes:
-            add("viewer.removeHighlight", lambda: self.remove_highlight(under))
-        menu.connect("deactivate", lambda m: GLib.idle_add(m.destroy))
-        menu.show_all()
-        menu.popup_at_pointer(ev)
+        self.copy_action.set_enabled(selected)
+        self.highlight_action.set_enabled(selected)
+        self._under = next((h for h in self.annotations.highlights(self.path, page) if h["start"] <= caret <= h["end"]), None)
+        items = [(tr("viewer.copy"), "view.copy", None), (tr("viewer.selectAll"), "view.select-all", None),
+                 (tr("viewer.removeHighlight" if removes else "viewer.highlight"), "view.highlight-selection", None)]
+        if self._under and not removes:
+            items.append((tr("viewer.removeHighlight"), "view.remove-highlight", None))
+        menu = Gtk.PopoverMenu(menu_model=menu_of(items), has_arrow=False, halign=Gtk.Align.START)
+        menu.set_parent(self.frame)
+        point = view.translate_coordinates(self.frame, x, y) or (x, y)
+        at = Gdk.Rectangle()
+        at.x, at.y, at.width, at.height = int(point[0]), int(point[1]), 1, 1
+        menu.set_pointing_to(at)
+        # the action runs after the menu has closed, so it must keep its parent until then
+        menu.connect("closed", lambda m: GLib.idle_add(lambda: m.unparent()))
+        menu.popup()
 
     # ---- printing -------------------------------------------------------------------------------
 
     def print_operation(self):
         op = Gtk.PrintOperation(n_pages=self.view.page_count, current_page=self.view.current, unit=Gtk.Unit.POINTS,
-                                use_full_page=True, job_name=os.path.basename(self.path), embed_page_setup=True)
+                                use_full_page=True, allow_async=True, job_name=os.path.basename(self.path), embed_page_setup=True)
         op.connect("request-page-setup", self._on_page_setup)
         op.connect("draw-page", self._on_print_page)
         return op
@@ -412,12 +374,12 @@ class DocumentView(Gtk.Box, Translated):
         try:
             self.print_operation().run(Gtk.PrintOperationAction.PRINT_DIALOG, self.window)
         except GLib.Error:
-            self.window.message(tr("viewer.print.failed"))
+            self.window.toast(tr("viewer.print.failed"))
 
     # ---- find -----------------------------------------------------------------------------------
 
     def open_find(self):
-        self.find_bar.show()
+        self.find_bar.set_search_mode(True)
         picked = self.view.selection()
         if len(picked) == 1:
             text = self.view.selected_text()
@@ -427,22 +389,19 @@ class DocumentView(Gtk.Box, Translated):
         self.find_entry.select_region(0, -1)
 
     def close_find(self):
-        self.find_bar.hide()
+        self.find_bar.set_search_mode(False)
         self._search("")
-        self.view.area.grab_focus()
+        self.view.grab_focus()
 
-    def _on_find_key(self, _w, ev):
-        name = Gdk.keyval_name(ev.keyval)
-        if name == "Escape":
-            self.close_find()
-        elif name in ("Return", "KP_Enter"):
-            if self.find_entry.get_text() != self._query:
-                self._search()  # typed just now
-            else:
-                self.step_match(-1 if ev.state & Gdk.ModifierType.SHIFT_MASK else 1)
+    def _on_find_text(self, *_):
+        if self.find_bar.get_search_mode() and self.find_entry.get_text() != self._query:
+            self._search()
+
+    def _find_enter(self, step):
+        if self.find_entry.get_text() != self._query:
+            self._search()  # typed just now
         else:
-            return False
-        return True
+            self.step_match(step)
 
     def _search(self, query=None):
         query = self.find_entry.get_text() if query is None else query
@@ -451,7 +410,7 @@ class DocumentView(Gtk.Box, Translated):
             self._search_id = 0
         self._query, self._found = query, []
         self.view.matches, self.view.current_match = {}, None
-        self.view.area.queue_draw()
+        self.view.queue_draw()
         if query.strip():
             self._search_id = GLib.idle_add(self._search_some, iter(range(self.view.page_count)), self.view.current)
         self._update_count()
@@ -467,18 +426,18 @@ class DocumentView(Gtk.Box, Translated):
                     self.view.show_match(self._found[0])  # only before the page being read
                 self._update_count()
                 return False
-            found = self.view.text(page).find_all(self._query)
+            found = self.view.find_on(page, self._query)
             if found:
                 self.view.matches[page] = found
                 self._found += [(page, a, b) for a, b in found]
                 if self.view.current_match is None and page >= start_page:
                     self.view.show_match((page, *found[0]))
-                self.view.area.queue_draw()
+                self.view.queue_draw()
         self._update_count()
         return True
 
     def step_match(self, step):
-        if not self.find_bar.get_visible():
+        if not self.find_bar.get_search_mode():
             return self.open_find()
         if self._found:
             current = self.view.current_match
@@ -505,6 +464,12 @@ class DocumentView(Gtk.Box, Translated):
         if name == "f3":
             self.step_match(-1 if shift else 1)
             return True
+        if name == "escape" and self.find_bar.get_search_mode():
+            self.close_find()
+            return True
+        if name in ("return", "kp_enter") and self._focus_in(self.find_entry):
+            self._find_enter(-1 if shift else 1)
+            return True
         if ctrl:
             action = {"f": self.open_find, "b": self.toggle_pane, "d": self.toggle_bookmark, "h": self.toggle_highlight,
                       "r": v.rotate, "p": self.print_document, "up": lambda: v.step_page(-1),
@@ -514,27 +479,25 @@ class DocumentView(Gtk.Box, Translated):
                       "minus": lambda: v.zoom_by(1 / 1.2), "kp_subtract": lambda: v.zoom_by(1 / 1.2)}.get(name)
             if action is None and not self._typing():
                 action = {"c": self.copy, "a": v.select_all}.get(name)
-        elif self._typing() or self._in_pane():
+        elif self._typing() or self._focus_in(self.pane):
             return False
         else:
             action = {"home": lambda: v.goto_page(0), "end": self._go_end,
                       "page_down": lambda: v.scroll_screen(1), "page_up": lambda: v.scroll_screen(-1),
                       "space": lambda: v.scroll_screen(-1 if shift else 1),
                       "down": lambda: v.scroll_by(60), "up": lambda: v.scroll_by(-60),
-                      "right": lambda: v.scroll_by(dx=60), "left": lambda: v.scroll_by(dx=-60),
-                      "escape": self.close_find if self.find_bar.get_visible() else None}.get(name)
+                      "right": lambda: v.scroll_by(dx=60), "left": lambda: v.scroll_by(dx=-60)}.get(name)
         if action is None:
             return False
         action()
         return True
 
     def _typing(self):
-        return isinstance(self.window.get_focus(), Gtk.Entry)
+        return isinstance(self.window.get_focus(), Gtk.Text)
 
-    def _in_pane(self):
-        """The contents and notes lists use the arrow keys themselves."""
+    def _focus_in(self, widget):
         focus = self.window.get_focus()
-        return focus is not None and focus.is_ancestor(self.pane)
+        return focus is not None and (focus is widget or focus.is_ancestor(widget))
 
     def _go_end(self):
         v = self.view

@@ -1,6 +1,7 @@
 """The page view: layout modes, zoom, rotation, text selection, highlights, search matches and links.
 
-Scrolling is virtual (own adjustments) and pages are rendered when they come into view, so documents of any length work.
+The view scrolls itself inside a Gtk.ScrolledWindow and pages are rendered when they come into view, so documents of any
+length work. Pages are textures, so the graphics card does the scrolling.
 """
 
 import math
@@ -10,10 +11,9 @@ from collections import OrderedDict
 import cairo
 import gi
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "4.0")
 gi.require_version("Poppler", "0.18")
-from gi.repository import Gdk, GLib, GObject, Gtk, Poppler  # noqa: E402
+from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk, Poppler  # noqa: E402
 
 from . import core  # noqa: E402
 
@@ -28,6 +28,7 @@ WHEEL_STEP = 70
 
 SELECTION = (0.20, 0.52, 0.90, 0.35)
 MARKER = (1.0, 0.86, 0.25)
+MARKER_NIGHT = (0.45, 0.36, 0.0)
 MATCH = (1.0, 0.65, 0.15, 0.40)
 CURRENT_MATCH = (1.0, 0.45, 0.0, 0.65)
 
@@ -48,7 +49,7 @@ def goto_target(doc, action):
 
 def render_page(page, width, height, rotation=0, night=False):
     """Renders a page into a surface of exactly width x height pixels."""
-    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, max(int(width), 1), max(int(height), 1))
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(int(width), 1), max(int(height), 1))
     cr = cairo.Context(surface)
     cr.set_source_rgb(1, 1, 1)
     cr.paint()
@@ -69,16 +70,38 @@ def render_page(page, width, height, rotation=0, night=False):
     return surface
 
 
-class PdfView(Gtk.Box):
+def page_texture(page, width, height, rotation=0, night=False):
+    surface = render_page(page, width, height, rotation, night)
+    native = Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED if sys.byteorder == "little" else \
+        Gdk.MemoryFormat.A8R8G8B8_PREMULTIPLIED  # how cairo stores ARGB32
+    return Gdk.MemoryTexture.new(surface.get_width(), surface.get_height(), native,
+                                 GLib.Bytes.new(bytes(surface.get_data())), surface.get_stride())
+
+
+def rgba(r, g, b, a=1.0):
+    color = Gdk.RGBA()
+    color.red, color.green, color.blue, color.alpha = r, g, b, a
+    return color
+
+
+def box(x, y, w, h):
+    return Graphene.Rect().init(x, y, w, h)
+
+
+class PdfView(Gtk.Widget, Gtk.Scrollable):
     __gsignals__ = {
-        "page-changed": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
-        "view-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),       # zoom, mode or rotation
+        "changed": (GObject.SignalFlags.RUN_FIRST, None, ()),  # page, zoom, mode or rotation
         "link-activated": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
-        "context-menu": (GObject.SignalFlags.RUN_FIRST, None, (object, int, int)),  # event, page, caret
+        "context-menu": (GObject.SignalFlags.RUN_FIRST, None, (float, float, int, int)),  # x, y, page, caret
     }
+    # the Gtk.Scrollable interface; the scrolled window sets the adjustments
+    hadjustment = GObject.Property(type=Gtk.Adjustment)
+    vadjustment = GObject.Property(type=Gtk.Adjustment)
+    hscroll_policy = GObject.Property(type=Gtk.ScrollablePolicy, default=Gtk.ScrollablePolicy.MINIMUM)
+    vscroll_policy = GObject.Property(type=Gtk.ScrollablePolicy, default=Gtk.ScrollablePolicy.MINIMUM)
 
     def __init__(self, doc, highlights_of):
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL)
+        super().__init__(hexpand=True, vexpand=True, focusable=True, overflow=Gtk.Overflow.HIDDEN)
         self.doc = doc
         self.highlights_of = highlights_of  # page -> [{"start", "end"}]
         self.base_sizes = []
@@ -101,44 +124,67 @@ class PdfView(Gtk.Box):
         self._broken = set()
         self._texts = OrderedDict()
         self._links = {}
-        self._render_id = self._size_id = self._autoscroll_id = 0
+        self._render_id = self._notify_id = self._autoscroll_id = 0
+        self._allocating = self._configuring = False
         self._anchor = self._focus = None  # (page, caret)
         self._selecting = False
         self._press_link = None
-        self._pan = None
+        self._pan = (0, 0)
         self._pointer = self._press_at = (0, 0)
         self._turn = 0.0
         self._turn_time = 0
+        self._pinch = 1.0
 
-        self.vadj, self.hadj = Gtk.Adjustment(), Gtk.Adjustment()
-        self.area = Gtk.DrawingArea(hexpand=True, vexpand=True, can_focus=True)
-        self.area.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK |
-                             Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
-                             Gdk.EventMask.POINTER_MOTION_MASK)
-        self.area.connect("draw", self._on_draw)
-        self.area.connect("size-allocate", self._on_size)
-        self.area.connect("scroll-event", self._on_scroll)
-        self.area.connect("button-press-event", self._on_press)
-        self.area.connect("button-release-event", self._on_release)
-        self.area.connect("motion-notify-event", self._on_motion)
+        self.scroller = Gtk.ScrolledWindow(child=self)
+        self.vadj, self.hadj = self.vadjustment, self.hadjustment
         self.vadj.connect("value-changed", self._on_scrolled)
-        self.hadj.connect("value-changed", lambda *_: self.area.queue_draw())
-
-        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        left.pack_start(self.area, True, True, 0)
-        self.hbar = Gtk.Scrollbar(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.hadj, no_show_all=True)
-        left.pack_start(self.hbar, False, False, 0)
-        self.pack_start(left, True, True, 0)
-        self.pack_start(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL, adjustment=self.vadj), False, False, 0)
-        self.connect("destroy", self._on_destroy)
+        self.hadj.connect("value-changed", lambda *_: self.queue_draw())
+        self._add_controllers()
         self._relayout()
 
-    def _on_destroy(self, *_):
-        for name in ("_render_id", "_size_id", "_autoscroll_id"):
+    def _add_controllers(self):
+        scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES,
+                                           propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        scroll.connect("scroll", self._on_scroll)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_motion)
+        select = Gtk.GestureDrag(button=Gdk.BUTTON_PRIMARY)
+        select.connect("drag-begin", self._on_select_begin)
+        select.connect("drag-update", self._on_select_update)
+        select.connect("drag-end", self._on_select_end)
+        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        click.connect("pressed", self._on_click)
+        click.connect("released", self._on_tap)
+        pan = Gtk.GestureDrag(button=Gdk.BUTTON_MIDDLE)
+        pan.connect("drag-begin", self._on_pan_begin)
+        pan.connect("drag-update", self._on_pan_update)
+        menu = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        menu.connect("pressed", self._on_menu)
+        pinch = Gtk.GestureZoom()
+        pinch.connect("begin", lambda *_: setattr(self, "_pinch", self.zoom))
+        pinch.connect("scale-changed", self._on_pinch)
+        for controller in (scroll, motion, select, click, pan, menu, pinch):
+            self.add_controller(controller)
+        select.group(click)
+
+    def close(self):
+        """Stops all pending work; called when the document's tab closes."""
+        for name in ("_render_id", "_notify_id", "_autoscroll_id"):
             if getattr(self, name):
                 GLib.source_remove(getattr(self, name))
                 setattr(self, name, 0)
         self._cache.clear()
+
+    def _changed(self):
+        if not self._allocating:
+            self.emit("changed")
+        elif not self._notify_id:  # other widgets must not change while GTK is allocating
+            self._notify_id = GLib.idle_add(self._changed_later)
+
+    def _changed_later(self):
+        self._notify_id = 0
+        self.emit("changed")
+        return False
 
     def restore(self, page=0, zoom=None, fit="width", mode=core.CONTINUOUS, rotation=0):
         """Shows the document the way it was left."""
@@ -162,7 +208,7 @@ class PdfView(Gtk.Box):
     # ---- layout ---------------------------------------------------------------------------------
 
     def _view(self):
-        return max(self.area.get_allocated_width(), 1), max(self.area.get_allocated_height(), 1)
+        return max(self.get_width(), 1), max(self.get_height(), 1)
 
     def _relayout(self):
         vw, vh = self._view()
@@ -175,11 +221,10 @@ class PdfView(Gtk.Box):
             self.scale = min(max(scale, MIN_ZOOM * PX_PER_PT), MAX_ZOOM * PX_PER_PT)
         self.layout = core.PageLayout(self.sizes, self.scale, self.mode, vw, vh, PADDING, GAP)
         for adj, upper, size in ((self.vadj, self.layout.total, vh), (self.hadj, self.layout.width, vw)):
-            adj.handler_block_by_func(self._on_scrolled) if adj is self.vadj else None
+            self._configuring = True
             adj.configure(min(adj.get_value(), max(upper - size, 0)), 0, max(upper, size), 40, size * 0.9, size)
-            adj.handler_unblock_by_func(self._on_scrolled) if adj is self.vadj else None
-        self.hbar.set_visible(self.layout.width > vw + 1)
-        self.area.queue_draw()
+            self._configuring = False
+        self.queue_draw()
 
     def _change(self, apply, at=None):
         """Runs a layout change and keeps the point at `at` (default: the top of the view) in place."""
@@ -195,8 +240,8 @@ class PdfView(Gtk.Box):
         self._set(self.vadj, top + ry * self.scale - y)
         if at is None:
             self._set_current(before)
-        self.area.queue_draw()
-        self.emit("view-changed")
+        self.queue_draw()
+        self._changed()
 
     def _page_xy(self, page):
         """Top left corner of a page relative to the view."""
@@ -239,17 +284,17 @@ class PdfView(Gtk.Box):
 
     def set_colors(self, night, dark):
         self.night, self.dark = night, dark
-        self.area.queue_draw()
+        self.queue_draw()
 
-    def _on_size(self, *_):
-        # not while GTK is allocating: the scroll bar may have to appear or disappear
-        if not self._size_id:
-            self._size_id = GLib.idle_add(self._apply_size, priority=GLib.PRIORITY_HIGH_IDLE + 15)
+    def do_measure(self, _orientation, _for_size):
+        return 100, 400, -1, -1
 
-    def _apply_size(self):
-        self._size_id = 0
-        self._change(lambda: None)
-        return False
+    def do_size_allocate(self, _width, _height, _baseline):
+        self._allocating = True
+        try:
+            self._change(lambda: None)
+        finally:
+            self._allocating = False
 
     # ---- navigation -----------------------------------------------------------------------------
 
@@ -263,7 +308,7 @@ class PdfView(Gtk.Box):
             y = self.layout.tops[index] + dy * self.scale - GAP
         self._set(self.vadj, y)
         self._set_current(index)  # also when the end of the document stops the scrolling early
-        self.area.queue_draw()
+        self.queue_draw()
 
     def step_page(self, direction):
         if direction > 0:
@@ -305,9 +350,11 @@ class PdfView(Gtk.Box):
     def _set_current(self, page):
         if page != self.current:
             self.current = page
-            self.emit("page-changed", page)
+            self._changed()
 
     def _on_scrolled(self, *_):
+        if self._configuring:
+            return
         top, size = self.vadj.get_value(), self.vadj.get_page_size()
         if top > 0 and top >= self.vadj.get_upper() - size - 1:
             page = core.row_start(self.page_count - 1, self.mode)
@@ -315,7 +362,7 @@ class PdfView(Gtk.Box):
             page = self.layout.page_at(top + size / 3)
         if core.row_start(self.current, self.mode) != page:
             self._set_current(page)
-        self.area.queue_draw()
+        self.queue_draw()
 
     # ---- coordinates ----------------------------------------------------------------------------
 
@@ -361,6 +408,15 @@ class PdfView(Gtk.Box):
             self._texts.move_to_end(page)
         return hit
 
+    def find_on(self, page, query):
+        """Matches on a page. Reads only the text: the boxes of the characters take most of the time."""
+        if page in self._texts:
+            return self._texts[page].find_all(query)
+        try:
+            return core.find_in(self.doc.get_page(page).get_text() or "", query)
+        except Exception:  # a page without readable text
+            return []
+
     def _link_at(self, page, x, y):
         """("uri", address) or ("page", index, top) under a point of a page."""
         if page not in self._links:
@@ -405,11 +461,11 @@ class PdfView(Gtk.Box):
     def select_all(self):
         self._anchor = (0, 0)
         self._focus = (self.page_count - 1, sys.maxsize)
-        self.area.queue_draw()
+        self.queue_draw()
 
     def clear_selection(self):
         self._anchor = self._focus = None
-        self.area.queue_draw()
+        self.queue_draw()
 
     def _selected_on(self, page):
         if not self.has_selection:
@@ -437,89 +493,132 @@ class PdfView(Gtk.Box):
                     self._set(self.vadj, self.vadj.get_value() + y - vh / 3)
             if x < 0 or x + w > vw:
                 self._set(self.hadj, self.hadj.get_value() + x - vw / 3)
-        self.area.queue_draw()
+        self.queue_draw()
 
     # ---- input ----------------------------------------------------------------------------------
 
-    def _on_scroll(self, _w, ev):
-        ok, dx, dy = ev.get_scroll_deltas()
-        if not ok:
-            dx = {Gdk.ScrollDirection.LEFT: -1, Gdk.ScrollDirection.RIGHT: 1}.get(ev.direction, 0)
-            dy = {Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.DOWN: 1}.get(ev.direction, 0)
-        if ev.state & Gdk.ModifierType.CONTROL_MASK:
+    def _on_scroll(self, controller, _dx, dy):
+        """Ctrl zooms and single page mode turns pages; everything else is left to the scrolled window."""
+        pixels = controller.get_unit() == Gdk.ScrollUnit.SURFACE  # a touchpad; otherwise wheel notches
+        if controller.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK:
             if dy:
-                self.zoom_by(1.1 ** -dy, (ev.x, ev.y))
+                self.zoom_by(1.1 ** (-dy / 30 if pixels else -dy), self._pointer)
             return True
-        if ev.state & Gdk.ModifierType.SHIFT_MASK and dy and not dx:
-            dx, dy = dy, 0
-        if self.mode == core.SINGLE and dy:
-            first, last = self._slot()
-            value = self.vadj.get_value()
-            if (dy > 0 and value >= last - 1) or (dy < 0 and value <= first + 1):
-                # one notch turns one page; a touchpad swipe must not run through many
-                self._turn = self._turn + dy if self._turn * dy > 0 else dy
-                if abs(self._turn) < 1 or ev.time - self._turn_time < 200:
-                    return True
-                self._turn, self._turn_time = 0.0, ev.time
-        self.scroll_by(dy * WHEEL_STEP, dx * WHEEL_STEP)
+        if self.mode != core.SINGLE or not dy or controller.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK:
+            return False
+        first, last = self._slot()
+        value = self.vadj.get_value()
+        if (dy > 0 and value >= last - 1) or (dy < 0 and value <= first + 1):
+            # one notch turns one page; a touchpad swipe must not run through many
+            step = dy / 60 if pixels else dy
+            self._turn = self._turn + step if self._turn * step > 0 else step
+            now = GLib.get_monotonic_time()
+            if abs(self._turn) < 1 or now - self._turn_time < 250_000:
+                return True
+            self._turn, self._turn_time = 0.0, now
+        self.scroll_by(dy if pixels else dy * WHEEL_STEP)
         return True
 
-    def _on_press(self, _w, ev):
-        self.area.grab_focus()
-        if ev.button == Gdk.BUTTON_MIDDLE:
-            self._pan = (ev.x, ev.y, self.hadj.get_value(), self.vadj.get_value())
-            return True
-        page, x, y = self._hit(ev.x, ev.y)
-        text = self.text(page)
-        caret = (page, text.caret_at(x, y))
-        if ev.button == Gdk.BUTTON_SECONDARY:
-            self.emit("context-menu", ev, page, caret[1])
-            return True
-        if ev.button != Gdk.BUTTON_PRIMARY:
-            return False
-        if ev.type == Gdk.EventType._2BUTTON_PRESS:
-            start, end = text.word_at(x, y)
-            if start < end:
-                self._selecting = False
-                self._anchor, self._focus = (page, start), (page, end)
-                self.area.queue_draw()
-            return True
-        if ev.type != Gdk.EventType.BUTTON_PRESS:
-            return True
-        extend = ev.state & Gdk.ModifierType.SHIFT_MASK and self._anchor is not None
-        self._press_link = None if extend else self._link_at(page, x, y)
-        self._press_at = self._pointer = (ev.x, ev.y)
+    def _on_pinch(self, gesture, scale):
+        ok, x, y = gesture.get_bounding_box_center()
+        self.set_zoom(self._pinch * scale, (x, y) if ok else None)
+
+    @staticmethod
+    def _is_touch(gesture):
+        device = gesture.get_device()
+        return device is not None and device.get_source() == Gdk.InputSource.TOUCHSCREEN
+
+    def _on_menu(self, gesture, _n, x, y):
+        self.grab_focus()
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        page, px, py = self._hit(x, y)
+        self.emit("context-menu", x, y, page, self.text(page).caret_at(px, py))
+
+    def _on_pan_begin(self, _g, _x, _y):
+        self._pan = (self.hadj.get_value(), self.vadj.get_value())
+
+    def _on_pan_update(self, _g, dx, dy):
+        self._set(self.hadj, self._pan[0] - dx)
+        self._set(self.vadj, self._pan[1] - dy)
+
+    def _on_click(self, _g, n, x, y):
+        """A double click selects a word."""
+        self.grab_focus()
+        if n != 2:
+            return
+        page, px, py = self._hit(x, y)
+        start, end = self.text(page).word_at(px, py)
+        if start < end:
+            self._selecting = False
+            self._anchor, self._focus = (page, start), (page, end)
+            self.queue_draw()
+
+    def _on_tap(self, gesture, n, x, y):
+        """Touch scrolls instead of selecting, so a finger follows links with a tap."""
+        if n == 1 and self._is_touch(gesture):
+            self._follow(self._link_at(*self._hit(x, y)))
+
+    def _on_select_begin(self, gesture, x, y):
+        if self._is_touch(gesture):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        self.press(x, y, bool(gesture.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK))
+
+    def _on_select_update(self, _g, dx, dy):
+        self.drag(self._press_at[0] + dx, self._press_at[1] + dy)
+
+    def _on_select_end(self, _g, dx, dy):
+        self.release(self._press_at[0] + dx, self._press_at[1] + dy)
+
+    def press(self, x, y, extend=False):
+        page, px, py = self._hit(x, y)
+        caret = (page, self.text(page).caret_at(px, py))
+        extend = extend and self._anchor is not None
+        self._press_link = None if extend else self._link_at(page, px, py)
+        self._press_at = self._pointer = (x, y)
         self._selecting = True
         if not extend:
             self._anchor = caret
         self._focus = caret
-        self.area.queue_draw()
-        return True
+        self.queue_draw()
 
-    def _on_motion(self, _w, ev):
-        if self._pan:
-            x, y, h, v = self._pan
-            self._set(self.hadj, h - (ev.x - x))
-            self._set(self.vadj, v - (ev.y - y))
-            return True
-        self._pointer = (ev.x, ev.y)
-        if self._selecting:
+    def drag(self, x, y):
+        self._pointer = (x, y)
+        if self._selecting and math.dist(self._pointer, self._press_at) > 2:
             self._extend()
-            outside = not 0 <= ev.y <= self._view()[1]
-            if outside and not self._autoscroll_id:
+            if not 0 <= y <= self._view()[1] and not self._autoscroll_id:
                 self._autoscroll_id = GLib.timeout_add(30, self._autoscroll)
-            return True
-        page, x, y = self._hit(ev.x, ev.y)
-        link = self._link_at(page, x, y)
-        name = "pointer" if link else "text" if self.text(page).over_text(x, y) else "default"
-        self.area.get_window().set_cursor(Gdk.Cursor.new_from_name(self.area.get_display(), name))
-        self.area.set_tooltip_text(link[1] if link and link[0] == "uri" else None)
-        return False
+
+    def release(self, x, y):
+        if not self._selecting:
+            return
+        self._selecting = False
+        link, self._press_link = self._press_link, None
+        if link and math.dist((x, y), self._press_at) <= 4:
+            self._follow(link)
+
+    def _follow(self, link):
+        if not link:
+            return
+        self.clear_selection()
+        if link[0] == "uri":
+            self.emit("link-activated", link[1])
+        else:
+            self.goto_page(link[1], link[2])
+
+    def _on_motion(self, _c, x, y):
+        if self._selecting:
+            return
+        self._pointer = (x, y)
+        page, px, py = self._hit(x, y)
+        link = self._link_at(page, px, py)
+        self.set_cursor_from_name("pointer" if link else "text" if self.text(page).over_text(px, py) else "default")
+        self.set_tooltip_text(link[1] if link and link[0] == "uri" else None)
 
     def _extend(self):
         page, x, y = self._hit(*self._pointer)
         self._focus = (page, self.text(page).caret_at(x, y))
-        self.area.queue_draw()
+        self.queue_draw()
 
     def _autoscroll(self):
         y, vh = self._pointer[1], self._view()[1]
@@ -531,28 +630,20 @@ class PdfView(Gtk.Box):
         self._extend()
         return True
 
-    def _on_release(self, _w, ev):
-        self._pan = None
-        if ev.button != Gdk.BUTTON_PRIMARY or not self._selecting:
-            return False
-        self._selecting = False
-        link, self._press_link = self._press_link, None
-        if link and math.dist((ev.x, ev.y), self._press_at) <= 4:
-            self.clear_selection()
-            if link[0] == "uri":
-                self.emit("link-activated", link[1])
-            else:
-                self.goto_page(link[1], link[2])
-        return True
-
     # ---- drawing --------------------------------------------------------------------------------
 
+    def _dpr(self):
+        """Pixels per logical pixel, fractional scaling included."""
+        native = self.get_native()
+        surface = native.get_surface() if native else None
+        return surface.get_scale() if surface else self.get_scale_factor()
+
     def _key(self, page):
-        return page, round(self.scale, 4), self.area.get_scale_factor(), self.rotation, self.night
+        return page, round(self.scale, 4), self._dpr(), self.rotation, self.night
 
     def _pixels(self, page):
         """Size in pixels at which a page is rendered; huge zooms are capped."""
-        dpr = self.area.get_scale_factor()
+        dpr = self._dpr()
         w, h = (v * self.scale * dpr for v in self.sizes[page])
         shrink = min(1.0, math.sqrt(MAX_PAGE_PIXELS / max(w * h, 1)))
         return max(math.ceil(w * shrink), 1), max(math.ceil(h * shrink), 1)
@@ -574,22 +665,22 @@ class PdfView(Gtk.Box):
             if key in self._cache or key in self._broken:
                 continue
             try:
-                surface = render_page(self.doc.get_page(page), *self._pixels(page), self.rotation, self.night)
+                texture = page_texture(self.doc.get_page(page), *self._pixels(page), self.rotation, self.night)
             except Exception as e:  # a broken page must not break the others
                 print(f"pdf-reader: cannot draw page {page + 1}: {e}", file=sys.stderr)
                 self._broken.add(key)
                 return True
-            self._cache[key] = surface
-            self._cache_bytes += surface.get_stride() * surface.get_height()
+            self._cache[key] = texture
+            self._cache_bytes += texture.get_width() * texture.get_height() * 4
             while self._cache_bytes > CACHE_BYTES and len(self._cache) > max(len(wanted), 3):
                 _, old = self._cache.popitem(last=False)
-                self._cache_bytes -= old.get_stride() * old.get_height()
-            self.area.queue_draw()
+                self._cache_bytes -= old.get_width() * old.get_height() * 4
+            self.queue_draw()
             return True
         self._render_id = 0
         return False
 
-    def _surface(self, page):
+    def _texture(self, page):
         """The page's picture; until it is ready, the same page at another zoom."""
         key = self._key(page)
         hit = self._cache.get(key)
@@ -598,7 +689,7 @@ class PdfView(Gtk.Box):
             return hit
         if not self._render_id:
             self._render_id = GLib.idle_add(self._render_next)
-        return next((s for k, s in reversed(self._cache.items()) if k[0] == page and k[3:] == key[3:]), None)
+        return next((t for k, t in reversed(self._cache.items()) if k[0] == page and k[3:] == key[3:]), None)
 
     def _display_rect(self, page, rect):
         """A box in the page's points as (x, y, w, h) in the view."""
@@ -608,55 +699,40 @@ class PdfView(Gtk.Box):
         return (px + min(x1, x2) * self.scale, py + min(y1, y2) * self.scale,
                 abs(x2 - x1) * self.scale, abs(y2 - y1) * self.scale)
 
-    def _fill(self, cr, page, start, end):
-        for rect in self.text(page).rects(start, end):
-            cr.rectangle(*self._display_rect(page, rect))
-        cr.fill()
-
-    def _on_draw(self, _w, cr):
-        cr.set_source_rgb(*((0.13, 0.13, 0.14) if self.dark or self.night else (0.88, 0.89, 0.90)))
-        cr.paint()
+    def do_snapshot(self, snapshot):
+        dark = self.dark or self.night
+        vw, vh = self._view()
+        snapshot.append_color(rgba(0.12, 0.12, 0.13) if dark else rgba(0.90, 0.90, 0.91), box(0, 0, vw, vh))
+        dpr = self._dpr()
         for page in self._visible():
-            x, y = (round(v) for v in self._page_xy(page))
+            x, y = (round(v * dpr) / dpr for v in self._page_xy(page))  # on whole pixels, so text stays sharp
             w, h = (v * self.scale for v in self.sizes[page])
-            cr.set_source_rgba(0, 0, 0, 0.5 if self.dark or self.night else 0.25)
-            cr.rectangle(x + 1, y + 2, w, h)
-            cr.fill()
-            surface = self._surface(page)
-            if surface is None:
-                cr.set_source_rgb(*((0, 0, 0) if self.night else (1, 1, 1)))
-                cr.rectangle(x, y, w, h)
-                cr.fill()
-                continue
-            cr.save()
-            cr.rectangle(x, y, w, h)
-            cr.clip()
-            cr.translate(x, y)
-            cr.scale(w / surface.get_width(), h / surface.get_height())
-            cr.set_source_surface(surface, 0, 0)
-            cr.paint()
-            cr.restore()
-            self._draw_marks(cr, page)
-        if self._render_id == 0:  # also prepares the page after the visible ones
-            self._render_id = GLib.idle_add(self._render_next)
-        return False
-
-    def _draw_marks(self, cr, page):
-        marks = self.highlights_of(page)
-        if marks:
-            cr.save()
-            if self.night:
-                cr.set_source_rgba(*MARKER, 0.35)
+            outline = Gsk.RoundedRect()
+            outline.init_from_rect(box(x, y, w, h), 0)
+            snapshot.append_outset_shadow(outline, rgba(0, 0, 0, 0.5 if dark else 0.22), 0, 1, 1, 5)
+            texture = self._texture(page)
+            marks = self.highlights_of(page) if texture else []
+            if marks:
+                snapshot.push_blend(Gsk.BlendMode.SCREEN if self.night else Gsk.BlendMode.MULTIPLY)
+            if texture:
+                snapshot.append_texture(texture, box(x, y, w, h))
             else:
-                cr.set_operator(cairo.OPERATOR_MULTIPLY)
-                cr.set_source_rgb(*MARKER)
-            for m in marks:
-                self._fill(cr, page, m["start"], m["end"])
-            cr.restore()
-        for start, end in self.matches.get(page, ()):
-            cr.set_source_rgba(*(CURRENT_MATCH if (page, start, end) == self.current_match else MATCH))
-            self._fill(cr, page, start, end)
-        selected = self._selected_on(page)
-        if selected:
-            cr.set_source_rgba(*SELECTION)
-            self._fill(cr, page, *selected)
+                snapshot.append_color(rgba(0, 0, 0) if self.night else rgba(1, 1, 1), box(x, y, w, h))
+                continue
+            if marks:
+                snapshot.pop()
+                for m in marks:
+                    self._fill(snapshot, page, m["start"], m["end"], MARKER_NIGHT if self.night else MARKER)
+                snapshot.pop()
+            for start, end in self.matches.get(page, ()):
+                self._fill(snapshot, page, start, end,
+                           CURRENT_MATCH if (page, start, end) == self.current_match else MATCH)
+            selected = self._selected_on(page)
+            if selected:
+                self._fill(snapshot, page, *selected, SELECTION)
+        if not self._render_id:  # also prepares the page after the visible ones
+            self._render_id = GLib.idle_add(self._render_next)
+
+    def _fill(self, snapshot, page, start, end, color):
+        for rect in self.text(page).rects(start, end):
+            snapshot.append_color(rgba(*color), box(*self._display_rect(page, rect)))

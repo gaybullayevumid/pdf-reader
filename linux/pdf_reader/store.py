@@ -24,9 +24,12 @@ def data_dir():
     return _dir("XDG_DATA_HOME", "~/.local/share")
 
 
+COVER_SIZE = 360
+
+
 def cover_path(path):
     """Where the first page's picture of a document is cached."""
-    name = hashlib.sha1(os.fsencode(path)).hexdigest() + ".png"
+    name = hashlib.sha1(os.fsencode(path)).hexdigest() + f"-{COVER_SIZE}.png"
     return os.path.join(_dir("XDG_CACHE_HOME", "~/.cache"), "covers", name)
 
 

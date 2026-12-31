@@ -3,6 +3,15 @@
 All notable changes to PDF Reader are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.1.0 for Linux] - 2027-01-01
+
+### Changed
+- **New interface in the style of current Ubuntu.** The Linux app now uses GTK 4 and libadwaita: document tabs, one
+  header bar, a bottom bar for page, zoom and view, a grid of covers on Home, and a settings dialog. It follows the
+  system's light or dark style and accent color, and adapts to narrow windows.
+- Pages are drawn by the graphics card, with kinetic scrolling, pinch zoom and sharp text at fractional scaling.
+- Ubuntu 24.04 or newer is required. Settings, library, bookmarks and highlights are kept.
+
 ## [2.0.2 for Linux] - 2026-12-31
 
 ### Added

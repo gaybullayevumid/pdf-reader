@@ -6,7 +6,7 @@
 
 <p align="center">
   A fast, simple and good-looking PDF reader for Windows and Ubuntu.<br />
-  Windows: WinUI 3 · .NET 10 — Linux: GTK 3 · Poppler
+  Windows: WinUI 3 · .NET 10 — Linux: GTK 4 · libadwaita · Poppler
 </p>
 
 ---
@@ -59,10 +59,11 @@
 
 ## Linux
 
-A Debian package (GTK 3 + Poppler) is attached to each release:
+Download the Debian package (GTK 4, libadwaita and Poppler; Ubuntu 24.04 or newer) from the
+[Linux 2.1.0 release](https://github.com/gaybullayevumid/pdf-reader/releases/tag/linux-v2.1.0):
 
 ```bash
-sudo apt install ./pdf-reader_2.0.2_all.deb
+sudo apt install ./pdf-reader_2.1.0_all.deb
 ```
 
 It has the same features and keyboard shortcuts as the Windows app: tabs, find, side pane, bookmarks and highlights,
@@ -176,7 +177,7 @@ To create the installer and the portable package, see [docs/PACKAGING.md](docs/P
 ├── Assets/                 # icons
 ├── tests/PdfReader.Tests/  # xUnit tests
 ├── installer/              # Inno Setup script and build.ps1
-├── linux/                  # the Ubuntu app (Python, GTK 3 + Poppler), its tests and build-deb.sh
+├── linux/                  # the Ubuntu app (Python, GTK 4 + libadwaita + Poppler), its tests and build-deb.sh
 └── docs/                   # documentation
 ```
 
