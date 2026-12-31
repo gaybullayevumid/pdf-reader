@@ -75,7 +75,7 @@
   "settings.title": "Settings",
   "settings.appearance": "Appearance",
   "theme.title": "App theme",
-  "theme.desc": "Choose a theme, or follow Windows.",
+  "theme.desc": "Choose a theme, or follow the system.",
   "theme.system": "Use system setting",
   "theme.light": "Light",
   "theme.dark": "Dark",

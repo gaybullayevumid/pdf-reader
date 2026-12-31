@@ -3,6 +3,20 @@
 All notable changes to PDF Reader are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.0.2 for Linux] - 2026-12-31
+
+### Added
+- **Linux: everything the Windows app got since 1.2.0.** Tabs, find in document, side pane (thumbnails, contents,
+  notes), bookmarks and highlights, text selection and links, single / continuous / two page view, rotation, night mode,
+  printing, the new library with search and "Continue reading", and the same keyboard shortcuts (they also work with a
+  Cyrillic keyboard layout).
+
+### Fixed
+- Linux: the Home page showed raw text keys such as `home.welcome` instead of text.
+- Linux: the app icon was damaged and did not show in the menu.
+- Linux: the light theme had no effect when Ubuntu itself was set to dark.
+- Linux: zooming with Ctrl + wheel keeps the point under the pointer in place.
+
 ## [2.0.2] - 2026-12-10
 
 ### Fixed

@@ -6,12 +6,24 @@ fayllarini (`Localization/Strings/*.json`) ishlatadi.
 ## O'rnatish (Debian, Ubuntu, Mint ...)
 
 ```bash
-sudo apt install ./pdf-reader_1.2.0_all.deb
+sudo apt install ./pdf-reader_2.0.2_all.deb
 pdf-reader file.pdf
 ```
 
 `apt` kerakli paketlarni (`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-poppler-0.18`, ...) o'zi o'rnatadi.
 O'chirish: `sudo apt remove pdf-reader`.
+
+## Paketsiz ishga tushirish (manba kodidan)
+
+```bash
+sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-poppler-0.18
+cd linux && python3 -m pdf_reader ~/file.pdf
+```
+
+Testlar: `python3 -m unittest discover -s linux/tests`.
+
+Ma'lumotlar: sozlamalar `~/.config/pdf-reader`, kutubxona va qaydlar `~/.local/share/pdf-reader`,
+muqovalar `~/.cache/pdf-reader`.
 
 ## Paketni yig'ish
 
@@ -39,7 +51,7 @@ docker run --rm -v "$PWD:/src" ubuntu:24.04 bash -c \
 ## Release'ga qo'shish
 
 ```bash
-gh release upload v1.2.0 linux/dist/pdf-reader_1.2.0_all.deb
+gh release upload v2.0.2 linux/dist/pdf-reader_2.0.2_all.deb
 ```
 
 Windows yangilagichi faqat `PDFReader-Setup-*.exe` faylini qidiradi, shuning uchun `.deb` uni buzmaydi.

@@ -5,8 +5,8 @@
 <h1 align="center">PDF Reader</h1>
 
 <p align="center">
-  A fast, simple and good-looking PDF reader for Windows 11.<br />
-  WinUI 3 · .NET 10 · Windows App SDK
+  A fast, simple and good-looking PDF reader for Windows and Ubuntu.<br />
+  Windows: WinUI 3 · .NET 10 — Linux: GTK 3 · Poppler
 </p>
 
 ---
@@ -62,12 +62,16 @@
 A Debian package (GTK 3 + Poppler) is attached to each release:
 
 ```bash
-sudo apt install ./pdf-reader_1.2.0_all.deb
+sudo apt install ./pdf-reader_2.0.2_all.deb
 ```
 
-It supports continuous scrolling, zoom, password-protected PDFs, the recent/favorites library, the three languages,
-full screen (`F11`), themes and window state. See [docs/PACKAGING-LINUX.md](docs/PACKAGING-LINUX.md).
-It does not update itself; install the newer `.deb` to upgrade.
+It has the same features and keyboard shortcuts as the Windows app: tabs, find, side pane, bookmarks and highlights,
+view modes, rotation, night mode, printing, the library, the three languages and full screen.
+See [docs/PACKAGING-LINUX.md](docs/PACKAGING-LINUX.md) for building it and running it from source.
+
+Differences: there is no *Share* command, the theme follows the system by default, the window position is not restored
+(only its size), and the app does not update itself; install the newer `.deb` to upgrade.
+Bookmarks and highlights are stored per computer and are not exchanged with the Windows app.
 
 ## Settings
 
@@ -172,6 +176,7 @@ To create the installer and the portable package, see [docs/PACKAGING.md](docs/P
 ├── Assets/                 # icons
 ├── tests/PdfReader.Tests/  # xUnit tests
 ├── installer/              # Inno Setup script and build.ps1
+├── linux/                  # the Ubuntu app (Python, GTK 3 + Poppler), its tests and build-deb.sh
 └── docs/                   # documentation
 ```
 

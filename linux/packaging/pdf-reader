@@ -1,2 +1,7 @@
 #!/bin/sh
-exec env PYTHONPATH=/usr/lib/pdf-reader${PYTHONPATH:+:$PYTHONPATH} python3 -m pdf_reader "$@"
+# -I keeps Python from importing modules out of the current folder or the user's environment
+exec python3 -I -c 'import sys
+sys.path.insert(0, "/usr/lib/pdf-reader")
+sys.argv[0] = "pdf-reader"
+from pdf_reader.app import main
+sys.exit(main())' "$@"

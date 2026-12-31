@@ -53,9 +53,10 @@ Installed-Size: $SIZE
 Maintainer: gaybullayevumid <umidgaybullayev955@gmail.com>
 Homepage: https://github.com/gaybullayevumid/pdf-reader
 Description: Fast, simple PDF reader (GTK)
- Continuous scrolling, zoom, password-protected documents, a recent files
- and favorites library, English / Uzbek / Russian interface, full screen and
- light or dark theme. Documents are processed locally.
+ Tabs, find in document, bookmarks and highlights, thumbnails and table of
+ contents, single / continuous / two page view, night mode, printing,
+ password-protected documents and a library with recent files and favorites.
+ English / Uzbek / Russian interface. Documents are processed locally.
 CTRL
 cat > "$STAGE/DEBIAN/postinst" <<'POST'
 #!/bin/sh

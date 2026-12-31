@@ -26,6 +26,7 @@ replay_pid*
 # Installer build output
 installer/publish/
 installer/output/
+linux/dist/
 
 # --- from app project ---
 ## .NET / Visual Studio
